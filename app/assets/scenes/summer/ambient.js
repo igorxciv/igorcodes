@@ -11,6 +11,7 @@
 import {
   AdditiveBlending,
   Color,
+  GreaterDepth,
   InstancedBufferAttribute,
   InstancedBufferGeometry,
   MathUtils,
@@ -113,6 +114,7 @@ const THEMES = {
     grassTip: "#3d7d4f",
     grassTint: "#2c6a5e",
     grassSheen: "#b5dcf0",
+    backlight: "#607da3",
     sheen: 0.3,
     haze: 0.5,
     petal: "#b9c8e6",
@@ -129,6 +131,7 @@ const THEMES = {
     grassTip: "#93bb3c",
     grassTint: "#c2c046",
     grassSheen: "#fff3a8",
+    backlight: "#ffae47",
     sheen: 0.34,
     haze: 0.24,
     petal: "#ffffff",
@@ -272,6 +275,7 @@ const STALK_VERTEX_SHADER = `
   varying float vSeed;
   varying float vFar;
   varying float vStem;
+  varying float vSun;
   void main() {
     float t = position.y;
     float height = stalkHeight(aStalk.x, aStalk.z);
@@ -286,6 +290,12 @@ const STALK_VERTEX_SHADER = `
     vSide = position.x * sin(t * 3.8 + aStalk.w * 49.0) + 0.5;
     vSeed = aStalk.w;
     vStem = aStem;
+    // A low light behind the left side of the meadow. Bending into
+    // the light exposes a thin blade's broad face, then its edge.
+    float exposure = smoothstep(-0.4, 0.9, -aStalk.x);
+    float lean = (p.x - aStalk.x * uSpan * (CAMERA_Z - aStalk.y)) / height;
+    vSun = (0.2 + 0.8 * exposure) * (0.4 + 0.6 * twist)
+      * smoothstep(-0.38, 0.38, 0.16 - lean);
     vFar = smoothstep(${NEAR_Z.toFixed(1)}, ${FAR_Z.toFixed(1)}, aStalk.y);
     gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
   }`;
@@ -295,6 +305,7 @@ const STALK_FRAGMENT_SHADER = `
   uniform vec3 uTip;
   uniform vec3 uTint;
   uniform vec3 uSheen;
+  uniform vec3 uBacklight;
   uniform float uSheenAmount;
   uniform vec3 uBackground;
   uniform float uHaze;
@@ -303,6 +314,7 @@ const STALK_FRAGMENT_SHADER = `
   varying float vSeed;
   varying float vFar;
   varying float vStem;
+  varying float vSun;
   void main() {
     // Darker at the root, which is what gives the band its depth.
     float rise = smoothstep(0.0, 1.0, vT);
@@ -312,6 +324,7 @@ const STALK_FRAGMENT_SHADER = `
     col *= 1.0 - (1.0 - vFar) * 0.19 * (1.0 - smoothstep(0.0, 0.19, abs(vSide - 0.5)));
     // One edge of each blade catches the light.
     col += uSheen * smoothstep(0.55, 1.0, vSide) * rise * uSheenAmount * (1.0 - vStem);
+    col += uBacklight * vSun * rise * rise * (0.14 + 0.24 * vSide) * (1.0 - 0.65 * vStem);
     // Far grass fades towards the page background, and every root sinks
     // into it, so the band has no hard lower edge.
     col = mix(col, uBackground, vFar * uHaze);
@@ -338,7 +351,7 @@ const DETAIL_VERTEX_SHADER = `
     vec2 side = vec2(axis.y, -axis.x);
     vec3 p = mix(base, tip, mix(0.6 + 0.35 * fract(seed * 8.5), 1.0, vOat));
     vUv = position.xy * 2.0;
-    float radius = mix(0.009, 0.017, fract(seed * 7.7));
+    float radius = mix(0.012, 0.021, fract(seed * 7.7));
     vec2 bead = vUv * radius;
     vec2 head = vec2(vUv.x * 0.048, (vUv.y - 1.0) * min(0.115, height * 0.17));
     vec2 local = mix(bead, head, vOat);
@@ -367,9 +380,13 @@ const DETAIL_FRAGMENT_SHADER = `
       col = mix(uHeart, uSheen, 0.24 * vLight) * (0.8 + 0.2 * q.y);
     } else {
       float d = length(vUv);
-      float glint = 1.0 - smoothstep(0.05, 0.65, length(vUv - vec2(-0.24, 0.32)));
-      col = mix(uSheen, vec3(1.0), glint) * (0.45 + 0.55 * vLight);
-      alpha = (1.0 - smoothstep(0.6, 1.0, d)) * (0.36 + 0.6 * glint);
+      // The highlight travels across the bead as its blade sways.
+      float flash = smoothstep(0.82, 1.0, vLight);
+      vec2 spot = vec2(-0.48 + vLight * 0.42, 0.32);
+      float glint = 1.0 - smoothstep(0.05, 0.65 + flash * 0.3, length(vUv - spot));
+      float caustic = 1.0 - smoothstep(0.0, 0.42, length(vUv + spot * 1.6));
+      col = mix(uSheen * (0.48 + 0.52 * caustic), vec3(1.0), glint);
+      alpha = (1.0 - smoothstep(0.6, 1.0, d)) * (0.28 + 0.25 * caustic + (0.38 + 0.34 * flash) * glint);
     }
     if (alpha < 0.01) discard;
     gl_FragColor = vec4(col, alpha);
@@ -574,12 +591,18 @@ const FIREFLY_FRAGMENT_SHADER = `
   varying float vGlow;
   void main() {
     float d = dot(vUv, vUv);
+    #ifdef THROUGH_GRASS
+    // Only blades between the camera and the firefly catch this diffuse
+    // light. The insect itself stays hidden behind the blade.
+    float light = 0.19 * exp(-d * 3.6);
+    #else
     // A small bright body in a wide soft halo.
     vec2 wing = (vec2(abs(vUv.x), vUv.y) - vec2(0.12, 0.085)) * vec2(8.0, 17.0);
     wing.y -= 0.82 * wing.x;
     float light = exp(-d * 110.0) + 0.23 * exp(-d * 8.0)
       + 0.32 * exp(-dot(wing, wing));
-    light *= vGlow * smoothstep(1.0, 0.6, d);
+    #endif
+    light *= vGlow * (1.0 - smoothstep(0.6, 1.0, d));
     if (light < 0.003) discard;
     gl_FragColor = vec4(uGlow, light);
     #include <colorspace_fragment>
@@ -822,6 +845,7 @@ function createMeadow(shared, growth, ripeness) {
       uWidth: { value: 1 },
       uRoot: { value: new Color() },
       uTip: { value: new Color() },
+      uBacklight: { value: new Color() },
       uTint: { value: new Color() },
       uSheen: { value: new Color() },
       uSheenAmount: { value: 0 },
@@ -893,6 +917,7 @@ function createMeadow(shared, growth, ripeness) {
     const stalk = stalkMaterial.uniforms;
     stalk.uRoot.value.set(look.grassRoot);
     stalk.uTip.value.set(look.grassTip);
+    stalk.uBacklight.value.set(look.backlight);
     // The first seed heads turn straw gold before the rest of the meadow.
     stalk.uTint.value
       .set(look.grassTint)
@@ -948,15 +973,28 @@ function createParticles(count, seed, material) {
 }
 
 function createFireflies(shared) {
-  const material = new ShaderMaterial({
+  const options = {
     transparent: true,
     depthWrite: false,
     blending: AdditiveBlending,
     uniforms: { ...shared, uGlow: { value: new Color() } },
     vertexShader: FIREFLY_VERTEX_SHADER,
     fragmentShader: FIREFLY_FRAGMENT_SHADER,
-  });
-  return createParticles(MAX_FIREFLIES, 23, material);
+  };
+  const mesh = createParticles(MAX_FIREFLIES, 23, new ShaderMaterial(options));
+  // Reuse the same flight paths and pulses. Only opaque stalks write
+  // depth, so the second pass cannot add light to the sky or the copy.
+  const spill = new Mesh(
+    mesh.geometry,
+    new ShaderMaterial({
+      ...options,
+      depthFunc: GreaterDepth,
+      defines: { THROUGH_GRASS: 1 },
+    }),
+  );
+  spill.frustumCulled = false;
+  mesh.add(spill);
+  return { mesh, spill };
 }
 
 function createSeeds(shared) {
@@ -998,7 +1036,7 @@ function buildWorld(stage, progress) {
   const meadow = createMeadow(shared, growth, ripeness);
   const fireflies = createFireflies(shared);
   const seeds = createSeeds(shared);
-  stage.scene.add(...meadow.meshes, fireflies, seeds);
+  stage.scene.add(...meadow.meshes, fireflies.mesh, seeds);
 
   return { shared, meadow, fireflies, seeds, growth, accent: new Color() };
 }
@@ -1014,10 +1052,10 @@ function applyTheme(stage, world, theme) {
   meadow.applyTheme(look, accent);
 
   // Night has fireflies; day has dandelion seeds.
-  fireflies.visible = look.isNight;
+  fireflies.mesh.visible = look.isNight;
   seeds.visible = !look.isNight;
   if (look.isNight) {
-    fireflies.material.uniforms.uGlow.value.set(look.firefly);
+    fireflies.mesh.material.uniforms.uGlow.value.set(look.firefly);
   } else {
     const fluff = seeds.material.uniforms;
     fluff.uFluff.value.set(look.fluff);
@@ -1028,7 +1066,8 @@ function applyTheme(stage, world, theme) {
 
 function applyForm(world, form) {
   world.meadow.applyForm(form);
-  world.fireflies.geometry.instanceCount = form.fireflies;
+  world.fireflies.mesh.geometry.instanceCount = form.fireflies;
+  world.fireflies.spill.visible = form === FORMS.full;
   world.seeds.geometry.instanceCount = form.seeds;
 }
 
@@ -1246,7 +1285,7 @@ export async function mount(host, context) {
     layOut(stage, world);
     // Compile shaders without blocking scrolling or taps. Fireflies and
     // seeds both, so that a later theme change does not stall on a compile.
-    world.fireflies.visible = true;
+    world.fireflies.mesh.visible = true;
     world.seeds.visible = true;
     await renderer.compileAsync(scene, camera);
     applyTheme(stage, world, theme);

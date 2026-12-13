@@ -64,6 +64,7 @@ const MAX_CLUSTERS = 2400;
 // seed for each.
 const CLUSTER_STRIDE = 7;
 const MAX_PETALS = 130;
+const MAX_POLLEN = 44;
 const MAX_BLADES = 2600;
 const MAX_FLOWERS = 48;
 // Lines of copy the petals keep dim behind; more are ignored.
@@ -74,6 +75,7 @@ const FORMS = {
   full: {
     pixelRatio: 2,
     petals: MAX_PETALS,
+    pollen: MAX_POLLEN,
     blades: MAX_BLADES,
     flowers: MAX_FLOWERS,
     alphaCut: 0.02,
@@ -82,6 +84,7 @@ const FORMS = {
   lighter: {
     pixelRatio: 1.5,
     petals: 56,
+    pollen: 14,
     blades: 1100,
     flowers: 22,
     // No antialiasing, so blossom edges are cut hard instead of covered.
@@ -224,8 +227,10 @@ const CLUSTER_VERTEX_SHADER = `
   // size, turn, light (0 shaded side, 1 lit side), seed
   attribute vec4 aCluster;
   uniform float uTime;
+  uniform vec3 uLightDir;
   varying vec2 vUv;
   varying float vLight;
+  varying float vTransmission;
   varying float vSeed;
   varying float vFar;
   void main() {
@@ -246,7 +251,15 @@ const CLUSTER_VERTEX_SHADER = `
       position.y * sin(pitch) + cup * cos(pitch));
     mv.xyz += vec3(spin * local.xy, local.z) * aCluster.x;
     vUv = position.xy * 2.0;
-    vLight = clamp(aCluster.z + 0.22 * local.z, 0.0, 1.0);
+    // Light filtered through moving gaps in the canopy. A cupped petal
+    // facing away from the key still transmits light along its thin edge.
+    vec3 n = normalize(vec3(spin * vec2(-0.54 * position.x,
+      -sin(pitch) - 0.54 * position.y * cos(pitch)), cos(pitch) - 0.54 * position.y * sin(pitch)));
+    float facing = dot(n, uLightDir);
+    float gap = sin(c.x * 5.0 + stir * 0.32) + sin(c.y * 7.0 + c.z * 4.0 - gust);
+    float sun = mix(0.62, 1.0, smoothstep(-1.0, 0.8, gap));
+    vLight = clamp(aCluster.z * sun + 0.18 * facing, 0.0, 1.0);
+    vTransmission = sun * aCluster.z * (1.0 - smoothstep(-0.48, 0.4, facing));
     vSeed = aCluster.w;
     vFar = clamp(-c.z * 0.5, 0.0, 1.0);
     gl_Position = projectionMatrix * mv;
@@ -255,6 +268,7 @@ const CLUSTER_VERTEX_SHADER = `
 // Five round petals, pink at the heart and
 // white at the edge, with stamens and a contour.
 const FLOWER_GLSL = `
+  varying float vTransmission;
   uniform vec3 uPetalEdge;
   uniform vec3 uPetalBase;
   uniform vec3 uCentre;
@@ -278,7 +292,9 @@ const FLOWER_GLSL = `
     float veins = pow(max(0.0, cos(x * 14.0)), 5.0);
     float visible = 1.0 - smoothstep(0.06, 0.18, fwidth(r));
     col *= 1.0 - 0.13 * veins * visible * (1.0 - smoothstep(0.25, 0.92, r));
-    col += uPetalEdge * 0.18 * (1.0 - smoothstep(0.0, 0.22, d));
+    float thin = 1.0 - smoothstep(0.0, 0.32, d);
+    col += uPetalEdge * 0.18 * thin;
+    col += uPetalBase * vTransmission * (0.32 + 0.54 * thin) * (1.0 - 0.45 * veins * visible);
     // A thin gap between neighbouring petals.
     float gap = smoothstep(0.78, 1.0, abs(x)) * smoothstep(0.2, 0.45, r);
     col = mix(col, uContour, gap * 0.55 * uContourAmount);
@@ -371,9 +387,11 @@ const PETAL_VERTEX_SHADER = `
   uniform float uSize;
   uniform float uBottom;
   uniform vec3 uLightDir;
+  uniform int uPetalCount;
   varying vec2 vUv;
   varying float vAlpha;
   varying float vLit;
+  varying float vPollen;
 
   const float CAMERA_Z = ${CAMERA_Z.toFixed(3)};
 
@@ -426,6 +444,22 @@ const PETAL_VERTEX_SHADER = `
 
     // Same place on screen as the blossom it left, at the petal's own depth.
     vec3 p = vec3(spawn.xy * depthScale, z);
+    // Pollen drifts up on the same breeze, then disperses close to the
+    // crown. Its shorter cycle keeps it moving while the petals fall.
+    vPollen = gl_InstanceID >= uPetalCount ? 1.0 : 0.0;
+    if (vPollen > 0.5) {
+      float t = fract(uTime * (0.08 + aSeed.x * 0.05) + aSeed.z);
+      float drift = windTravel(uTime) - windTravel(uTime - t * 5.0);
+      p.xy = (bough(0.2 + 0.8 * aSeed.w).xy + vec2(
+        -uSide * (drift + t * 0.72) + 0.15 * sin(uTime + aSeed.y * 31.0),
+        t * (1.3 * aSeed2.x - 0.36) + 0.1 * cos(uTime * 1.5 + aSeed.x * 22.0))) * depthScale;
+      p.xy += position.xy * mix(0.026, 0.062, aSeed2.w);
+      vUv = position.xy * 2.0;
+      vLit = 0.5 + 0.5 * sin(uTime * 1.6 + aSeed.w * 26.0);
+      vAlpha = smoothstep(0.0, 0.2, t) * (1.0 - smoothstep(0.55, 1.0, t));
+      gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
+      return;
+    }
     float travel = windTravel(uTime) - windTravel(uTime - age);
     float rate = mix(0.55, 0.95, aSeed2.x);
     float swing = sin(uTime * rate + aSeed2.y * 30.0);
@@ -440,7 +474,7 @@ const PETAL_VERTEX_SHADER = `
     float size = uSize * mix(0.8, 1.15, aSeed2.w);
     vec3 corner = turn * vec3(position.xy * vec2(0.66, 1.0), 0.0) * size;
     vec3 normal = turn * vec3(0.0, 0.0, 1.0);
-    vLit = abs(dot(normal, uLightDir));
+    vLit = dot(normal, uLightDir);
 
     // Fades in as it leaves the blossom. About one fall in six is skipped,
     // so the drift stays sparse and uneven.
@@ -451,6 +485,7 @@ const PETAL_VERTEX_SHADER = `
   }`;
 
 const PETAL_FRAGMENT_SHADER = `
+  uniform vec3 uStamen;
   uniform vec3 uPetalEdge;
   uniform vec3 uPetalBase;
   uniform vec3 uContour;
@@ -464,6 +499,7 @@ const PETAL_FRAGMENT_SHADER = `
   varying vec2 vUv;
   varying float vAlpha;
   varying float vLit;
+  varying float vPollen;
   void main() {
     // A petal: a narrow claw at the base, broad and round at the tip.
     float u = vUv.x;
@@ -473,6 +509,9 @@ const PETAL_FRAGMENT_SHADER = `
     float inside = min(halfWidth - abs(u), (top - v) * 1.4);
     float aa = fwidth(inside) * 1.2 + 0.0001;
     float alpha = smoothstep(0.0, aa, inside) * vAlpha * uOpacity;
+    if (vPollen > 0.5) {
+      alpha = exp(-dot(vUv, vUv) * 5.5) * vAlpha * (0.42 + 0.5 * vLit);
+    }
 
     // Behind a line of the page's copy a petal is held under that line's
     // cap, easing back to full strength just outside it.
@@ -482,14 +521,18 @@ const PETAL_FRAGMENT_SHADER = `
       vec4 line = uCopyLines[i];
       vec2 outside = max(line.xy - gl_FragCoord.xy, gl_FragCoord.xy - line.zw);
       float near = 1.0 - smoothstep(uCopyEdge.x, uCopyEdge.y, length(max(outside, 0.0)));
-      cap = min(cap, mix(1.0, uCopyCaps[i], near));
+      cap = min(cap, mix(1.0, uCopyCaps[i] * (1.0 - vPollen), near));
     }
     alpha = min(alpha, cap);
     if (alpha < 0.004) discard;
 
     vec3 col = mix(uPetalBase, uPetalEdge, smoothstep(0.0, 0.55, v));
     col = mix(col, uContour, (1.0 - smoothstep(aa, aa + 0.16, inside)) * uContourAmount);
-    col = mix(col * uShade, col, mix(0.45, 1.0, vLit));
+    float thin = 1.0 - smoothstep(0.0, 0.35, inside);
+    float transmitted = max(-vLit, 0.0) * (0.5 + 0.5 * thin);
+    float light = max(vLit, transmitted);
+    col = mix(col * uShade, col, mix(0.45, 1.0, light));
+    if (vPollen > 0.5) col = uStamen;
     gl_FragColor = vec4(col, alpha);
     #include <colorspace_fragment>
   }`;
@@ -1555,8 +1598,8 @@ function animateBird(stage, world, pointer, clock) {
 function createPetals(lightDir) {
   const random = createRandom(7);
   const geometry = new InstancedBufferGeometry().copy(new PlaneGeometry(1, 1));
-  const seeds = new Float32Array(MAX_PETALS * 4);
-  const seeds2 = new Float32Array(MAX_PETALS * 4);
+  const seeds = new Float32Array((MAX_PETALS + MAX_POLLEN) * 4);
+  const seeds2 = new Float32Array(seeds.length);
   for (let index = 0; index < seeds.length; index++) {
     seeds[index] = random();
     seeds2[index] = random();
@@ -1579,6 +1622,8 @@ function createPetals(lightDir) {
       uSize: { value: 0.12 },
       uBottom: { value: -3 },
       uLightDir: { value: lightDir },
+      uPetalCount: { value: 0 },
+      uStamen: { value: new Color() },
       uPetalEdge: { value: new Color() },
       uPetalBase: { value: new Color() },
       uContour: { value: new Color() },
@@ -1605,7 +1650,7 @@ function createPetals(lightDir) {
 // ---------------------------------------------------------------- copy guard
 
 // Text keeps at least 4.5:1 (3:1 for the name) against anything drawn behind
-// it. Only petals cross the copy, so each line of text in the copy gets a cap
+// it. Pollen fades out entirely over text. Each line of text gets a cap
 // on petal opacity, worked out from that line's colour, the page background
 // and the theme's petal colours. The cap holds even where two petals overlap.
 // Copied from winter's snowfall, with petal colours.
@@ -1799,6 +1844,7 @@ function buildWorld(stage, progress) {
     uniforms: {
       ...shared,
       ...flowerUniforms,
+      uLightDir: { value: lightDir },
       uShade: { value: new Color() },
       uLeaf: { value: new Color() },
       uAlphaCut: { value: 0.02 },
@@ -1858,6 +1904,7 @@ function buildWorld(stage, progress) {
   return {
     shared,
     petalShare: (0.08 + 0.92 * open) * (1 - 0.85 * leafOut),
+    pollenShare: open * (1 - leafOut),
     lightDir,
     clusterMaterial,
     barkMaterial,
@@ -1911,6 +1958,7 @@ function applyTheme(stage, world, theme) {
   cluster.uLeaf.value.set(look.leaf);
 
   const petal = world.petals.uniforms;
+  petal.uStamen.value.set(look.stamen);
   petal.uPetalEdge.value.set(look.petalEdge);
   petal.uPetalBase.value.set(look.petalBase);
   petal.uContour.value.set(look.contour);
@@ -1950,9 +1998,10 @@ function applyTheme(stage, world, theme) {
 }
 
 function applyForm(world, form) {
-  world.petals.geometry.instanceCount = Math.round(
-    form.petals * world.petalShare,
-  );
+  const petals = Math.round(form.petals * world.petalShare);
+  world.petals.uniforms.uPetalCount.value = petals;
+  world.petals.geometry.instanceCount =
+    petals + Math.round(form.pollen * world.pollenShare);
   world.clusterMaterial.uniforms.uAlphaCut.value = form.alphaCut;
   world.form = form;
   if (world.meadow) {

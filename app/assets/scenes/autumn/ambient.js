@@ -117,6 +117,7 @@ const THEMES = {
     pineFoliage: 1.5,
     pineFoliageFill: 0.08,
     soil: "#2b2016",
+    mist: "#948699",
     // Saturated amber, orange and rust.
     leaves: ["#f2a12e", "#e8671d", "#b8431d", "#d9541f"],
     leafContour: 0,
@@ -142,6 +143,7 @@ const THEMES = {
     pineFoliage: 1,
     pineFoliageFill: 0,
     soil: "#7d5d3b",
+    mist: "#ffe2be",
     // Rust, burgundy and dark ochre; no pale yellow on cream.
     leaves: ["#a6401c", "#7d2233", "#a87818", "#8a3b1c"],
     leafContour: 1,
@@ -385,6 +387,8 @@ function createPalette() {
       value: Array.from({ length: LEAF_TONES }, () => new Color()),
     },
     soil: { value: new Color() },
+    mist: { value: new Color() },
+    crown: { value: new Vector4() },
     contour: { value: 0 },
   };
 }
@@ -398,7 +402,24 @@ const LITTER_GLSL = `
   uniform vec3 uTones[LEAF_TONES];
   uniform vec3 uSoil;
   uniform float uLitter;
-  varying vec2 vGround;
+  varying vec3 vGround;
+  uniform vec3 uMist;
+  uniform vec4 uCrown;
+  uniform float uTime;
+  uniform float uGust;
+
+  // Break up the cached tree shadow with moving shafts of light. Stretch
+  // the footprint away from the low sun and thin it as the leaves drop.
+  float canopyShade(vec2 p) {
+    vec2 d = (p - uCrown.xy) / uCrown.z;
+    vec2 q = vec2(dot(d, vec2(0.88, -0.48)), dot(d, vec2(0.48, 0.88)));
+    vec2 footprint = (q - vec2(1.8, 0.0)) / vec2(3.8, 2.1);
+    float cover = 1.0 - smoothstep(0.32, 1.0, dot(footprint, footprint));
+    q.x -= uGust * 0.36;
+    float gaps = sin(q.x * 5.0 + sin(q.y * 6.0 + uTime * 0.6))
+      + sin(q.y * 9.0 + q.x * 3.0 + uGust);
+    return cover * uCrown.w * smoothstep(-1.2, 0.7, gaps);
+  }
   vec4 litterHash(vec2 cell) {
     return fract(sin(vec4(
       dot(cell, vec2(127.1, 311.7)),
@@ -442,17 +463,31 @@ function createGroundMaterial(palette, cover) {
   });
   extendShader(material, {
     uniforms: {
+      uTime: WIND.uTime,
+      uGust: WIND.uGust,
+      uCrown: palette.crown,
+      uMist: palette.mist,
       uTones: palette.tones,
       uSoil: palette.soil,
       uLitter: { value: 0.12 + 0.7 * cover },
     },
     vertex: {
-      common: "varying vec2 vGround;",
-      begin_vertex: "vGround = position.xz;",
+      common: "varying vec3 vGround;",
+      begin_vertex: "vGround = position;",
     },
     fragment: {
       common: LITTER_GLSL,
-      color_fragment: "diffuseColor.rgb = litter(vGround);",
+      color_fragment: "diffuseColor.rgb = litter(vGround.xz);",
+      lights_fragment_end: `
+        float shade = canopyShade(vGround.xz);
+        reflectedLight.directDiffuse *= 1.0 - shade * 0.48;
+        reflectedLight.indirectDiffuse *= 1.0 - shade * 0.15;`,
+      // A thin layer of mist hangs in the dips beyond the foreground.
+      opaque_fragment: `
+        float drift = sin(vGround.x * 1.3 + vGround.z * 0.65 - uTime * 0.19);
+        float mist = smoothstep(2.0, 13.0, -vGround.z)
+          * (1.0 - smoothstep(-0.35, 0.48, vGround.y + drift * 0.14));
+        gl_FragColor.rgb = mix(gl_FragColor.rgb, uMist, mist * 0.32);`,
       // The ground recedes and fades to transparent, so the page background
       // shows through in either theme.
       dithering_fragment:
@@ -757,9 +792,11 @@ function createFoliageMaterial(leafSize) {
           * (0.7 + 0.3 * smoothstep(0.0, 0.06, abs(vLeaf.y)));`,
       normal_fragment_begin: "normal = normalize(vBent);",
       lights_fragment_end: `
+        float back = saturate(-dot(normal, directionalLights[0].direction));
+        float thin = smoothstep(0.04, 0.26, abs(vLeaf.y));
+        vec3 amber = mix(diffuseColor.rgb, vec3(1.0, 0.39, 0.055), thin * 0.36);
         reflectedLight.directDiffuse = vLeaf.z * (reflectedLight.directDiffuse
-          + directionalLights[0].color * diffuseColor.rgb * diffuseColor.rgb
-          * saturate(-dot(normal, directionalLights[0].direction)) * 0.25);
+          + directionalLights[0].color * diffuseColor.rgb * amber * back * 0.37);
         reflectedLight.directSpecular *= vLeaf.z;`,
     },
   });
@@ -2067,6 +2104,7 @@ function buildWorld(stage, pine, context) {
     (0.18 + 0.82 * MathUtils.smoothstep(progress, 0, 0.64)) *
     (1 - 0.65 * MathUtils.smoothstep(progress, 0.84, 1));
   const palette = createPalette();
+  palette.crown.value.w = 1 - 0.83 * shed;
   const environment = createEnvironment(stage);
 
   const ground = new Mesh(
@@ -2145,6 +2183,7 @@ function applyTheme(stage, world, theme) {
     palette.tones.value[index].set(tone);
   });
   palette.soil.value.set(look.soil);
+  palette.mist.value.set(look.mist);
   palette.contour.value = look.leafContour;
 
   world.environment.applyTheme(look);
@@ -2193,6 +2232,12 @@ function layOut(stage, world) {
   const treeX = xAt(treeFraction, treeZ);
   stand(world.tree.group, treeX, treeZ, 0.06);
   world.tree.group.scale.setScalar(scale);
+  world.palette.crown.value.set(
+    treeX,
+    treeZ,
+    scale,
+    world.palette.crown.value.w,
+  );
   world.blobShadows.place(blob++, { x: treeX, z: treeZ }, 0.9 * scale);
 
   const scarecrowX = xAt(SCARECROW_X, SCARECROW_Z);

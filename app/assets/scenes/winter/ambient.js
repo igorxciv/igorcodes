@@ -242,7 +242,7 @@ function createStage(host, form, isLighter) {
   sun.position.set(-7, 6, 6);
   sun.castShadow = form.shadowMap > 0;
   sun.shadow.mapSize.set(form.shadowMap || 1, form.shadowMap || 1);
-  sun.shadow.radius = 5;
+  sun.shadow.radius = 7;
   sun.shadow.blurSamples = 16;
   sun.shadow.bias = -0.0005;
   sun.shadow.normalBias = 0.03;
@@ -304,23 +304,30 @@ function createEnvironment(stage) {
 // than a pixel into the powder so the distant ground stays quiet.
 const POWDER_GLSL = `
   varying vec3 vSnow;
+  uniform float uSnowTime;
   float grain(vec3 p) {
     p = fract(p * vec3(0.1031, 0.1030, 0.0973));
     p += dot(p, p.yzx + 33.33);
     return fract((p.x + p.y) * p.z);
   }
-  vec3 powder(vec3 light, vec3 n, vec3 viewDir) {
+  vec3 powder(vec3 light, vec3 n, vec3 viewDir, float sun) {
     vec3 p = vSnow * 48.0;
     float detail = 1.0 - smoothstep(0.55, 1.8, length(fwidth(p)));
     float crystal = grain(floor(p));
-    float shine = smoothstep(0.975, 1.0, crystal) * max(n.y, 0.0);
+    // Each facet flashes slowly at its own angle. Under the trees the
+    // light is diffuse, so only the blue bounce remains.
+    float phase = grain(floor(p).zyx + 7.3);
+    float flash = smoothstep(0.72, 1.0, sin(phase * 31.0 + uSnowTime * (1.1 + phase)));
+    float shine = smoothstep(0.967, 1.0, crystal) * max(n.y, 0.0) * sun;
     float rim = 1.0 - saturate(dot(viewDir, n));
     vec3 frost = vec3(0.48, 0.72, 1.0);
+    light += frost * (1.0 - sun) * 0.038;
     return light * (1.0 + (crystal - 0.5) * 0.17 * detail)
-      + frost * (shine * detail * 0.48 + rim * rim * 0.048);
+      + frost * (shine * detail * (0.32 + 1.9 * flash) + rim * rim * 0.048);
   }`;
 
-function addPowder(shader) {
+function addPowder(shader, time) {
+  shader.uniforms.uSnowTime = time;
   shader.vertexShader = shader.vertexShader
     .replace("#include <common>", "#include <common>\nvarying vec3 vSnow;")
     .replace(
@@ -332,12 +339,15 @@ function addPowder(shader) {
     .replace(
       "#include <opaque_fragment>",
       `
-      outgoingLight = powder(outgoingLight, normal, geometryViewDir);
+      outgoingLight = powder(outgoingLight, normal, geometryViewDir,
+        smoothstep(0.0, 0.32, reflectedLight.directDiffuse.b));
       #include <opaque_fragment>`,
     );
 }
 
 function createSnowMaterials(warmth) {
+  const time = { value: 0 };
+  const lamps = TREES.map(() => new Vector4());
   const rim = { value: 0 };
   const rimColor = { value: new Color() };
   // One contact patch per tree and one for the snowman. In the evening
@@ -352,7 +362,7 @@ function createSnowMaterials(warmth) {
   const ground = snow.clone();
   ground.transparent = true;
   snow.onBeforeCompile = (shader) => {
-    addPowder(shader);
+    addPowder(shader, time);
     shader.uniforms.uRim = rim;
     shader.uniforms.uRimColor = rimColor;
     shader.fragmentShader = shader.fragmentShader
@@ -369,7 +379,8 @@ function createSnowMaterials(warmth) {
       );
   };
   ground.onBeforeCompile = (shader) => {
-    addPowder(shader);
+    addPowder(shader, time);
+    shader.uniforms.uLamps = { value: lamps };
     shader.uniforms.uPatches = { value: patches };
     shader.uniforms.uWarmth = warmth ?? { value: 0 };
     shader.vertexShader = shader.vertexShader
@@ -377,6 +388,9 @@ function createSnowMaterials(warmth) {
         "#include <common>",
         `#include <common>
         uniform vec3 uPatches[${patches.length}];
+        uniform vec4 uLamps[${lamps.length}];
+        uniform float uSnowTime;
+        uniform float uWarmth;
         varying vec2 vPatch;`,
       )
       .replace(
@@ -388,7 +402,13 @@ function createSnowMaterials(warmth) {
           vec2 d = (position.xz - patchData.xy) / patchData.z;
           float r = dot(d, d);
           vPatch.x = max(vPatch.x, exp(-r * 1.55));
-          if (i < ${TREES.length}) vPatch.y += exp(-r * 0.52);
+          if (i < ${TREES.length} && uWarmth > 0.0) {
+            vec4 lamp = uLamps[i];
+            vec2 delta = (position.xz - lamp.xy) / max(lamp.z, 0.01);
+            float pulse = sin(uSnowTime * (1.45 + lamp.w * 0.13) + lamp.w);
+            vPatch.y += 0.64 * exp(-r * 0.52)
+              + (1.18 + 0.31 * pulse) * exp(-dot(delta, delta));
+          }
         }`,
       );
     shader.fragmentShader = shader.fragmentShader
@@ -416,7 +436,7 @@ function createSnowMaterials(warmth) {
     rimColor.value.set(look.rimColor);
   };
 
-  return { snow, ground, patches, applyTheme };
+  return { snow, ground, patches, lamps, time, applyTheme };
 }
 
 function createGroundGeometry([widthSegments, depthSegments], heightAt) {
@@ -875,6 +895,10 @@ function createChristmas(trees, warmth) {
     tips.forEach((tip, i) => {
       tip.toArray(bulbs, i * 4);
       bulbs[i * 4 + 3] = ((i + index) % 4) + random() * 0.99;
+      // Follow the lowest bulb facing the camera, including its pulse.
+      if (tip.z > 0 && (!tree.lamp || tip.y < tree.lamp.tip.y)) {
+        tree.lamp = { tip, phase: (bulbs[i * 4 + 3] % 1) * 6.283 };
+      }
     });
     const geometry = new InstancedBufferGeometry().copy(new PlaneGeometry());
     geometry.setAttribute("bulb", new InstancedBufferAttribute(bulbs, 4));
@@ -1380,6 +1404,15 @@ function layOut(stage, world) {
     tree.group.scale.setScalar(scale);
     world.snowfall.place(tree, index);
     world.snow.patches[index].set(x, z, treeHeight * 0.32 * scale);
+    if (tree.lamp) {
+      const { tip, phase } = tree.lamp;
+      world.snow.lamps[index].set(
+        x + tip.x * scale,
+        z + tip.z * scale,
+        (0.4 + tip.y * 0.45) * scale,
+        phase,
+      );
+    }
     world.blobShadows.place(index, { x, z }, treeHeight * 0.22 * scale);
   });
 
@@ -1586,6 +1619,7 @@ export async function mount(host, context) {
     clock.delta = Math.min(elapsed, 100) / 1000;
     clock.time += clock.delta;
 
+    world.snow.time.value = clock.time;
     world.snowfall.uniforms.uTime.value = clock.time;
     if (now < copyMovingUntil) {
       world.copyGuard.measure();
