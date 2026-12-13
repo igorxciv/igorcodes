@@ -46,8 +46,9 @@ import {
   VSMShadowMap,
   WebGLRenderer,
 } from "three";
-import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { mergeVertices } from "three/addons/utils/BufferGeometryUtils.js";
+import { createLightClock, lightLandscape } from "../../js/scene-light.mjs";
+import { loadSceneModel } from "../../js/scene-model.mjs";
 
 const FOV = 30;
 const CAMERA_Y = 1.25;
@@ -84,6 +85,7 @@ const FORMS = {
 const THEMES = {
   dark: {
     sun: "#bfd4ff",
+    sunPosition: [-7, 6, 6],
     sunIntensity: 2.3,
     sky: "#31466e",
     bounce: "#10141c",
@@ -113,6 +115,7 @@ const THEMES = {
   },
   light: {
     sun: "#ffe9c8",
+    sunPosition: [-7, 6, 6],
     sunIntensity: 3,
     sky: "#8fb4f5",
     bounce: "#7f98c4",
@@ -239,7 +242,6 @@ function createStage(host, form, isLighter) {
   camera.lookAt(0, CAMERA_Y + CAMERA_Z * 0.1205, 0);
 
   const sun = new DirectionalLight();
-  sun.position.set(-7, 6, 6);
   sun.castShadow = form.shadowMap > 0;
   sun.shadow.mapSize.set(form.shadowMap || 1, form.shadowMap || 1);
   sun.shadow.radius = 7;
@@ -430,8 +432,6 @@ function createSnowMaterials(warmth) {
   };
 
   const applyTheme = (look) => {
-    snow.sheenColor.set(look.sheen);
-    ground.sheenColor.set(look.sheen);
     rim.value = look.rim;
     rimColor.value.set(look.rimColor);
   };
@@ -661,7 +661,7 @@ function createSnowman(snowMaterial, cover) {
 async function loadPine(assets) {
   const textures = new TextureLoader();
   const [gltf, leaf, bark] = await Promise.all([
-    new GLTFLoader().loadAsync(assets["pine.glb"]),
+    loadSceneModel(assets["pine.glb"]),
     textures.loadAsync(assets["leaf.webp"]),
     textures.loadAsync(assets["bark.webp"]),
   ]);
@@ -1354,11 +1354,8 @@ function buildWorld(stage, pine, context) {
 
 function applyTheme(stage, world, theme) {
   const look = THEMES[theme] ?? THEMES.dark;
-  const { sun, hemisphere, renderer, scene, host } = stage;
+  const { hemisphere, renderer, scene, host } = stage;
 
-  sun.color.set(look.sun);
-  sun.intensity = look.sunIntensity;
-  hemisphere.color.set(look.sky);
   hemisphere.groundColor.set(look.bounce);
   hemisphere.intensity = look.hemisphereIntensity;
   renderer.toneMappingExposure = look.exposure;
@@ -1502,6 +1499,7 @@ function hasPoseMoved(pose, drawnPose) {
 function applyLighterForm(stage, world) {
   const form = FORMS.lighter;
   stage.sun.castShadow = false;
+  stage.sun.shadow.dispose();
   world.blobShadows.group.visible = true;
   world.snowfall.geometry.instanceCount = Math.round(
     form.flakes * world.flakeShare,
@@ -1587,6 +1585,12 @@ export async function mount(host, context) {
   }
 
   const tracking = trackPointer(stage, isLighter);
+  const updateLight = createLightClock((name, light) => {
+    const look = THEMES[name] ?? THEMES.dark;
+    lightLandscape(stage, look, light);
+    world.snow.ground.sheenColor.set(look.sheen).lerp(light.tint, 0.28);
+    world.snow.snow.sheenColor.copy(world.snow.ground.sheenColor);
+  });
   const clock = { time: 0, delta: 0 };
   let frameRequest = null;
   let lastFrame = 0;
@@ -1619,6 +1623,7 @@ export async function mount(host, context) {
     clock.delta = Math.min(elapsed, 100) / 1000;
     clock.time += clock.delta;
 
+    updateLight(now, theme);
     world.snow.time.value = clock.time;
     world.snowfall.uniforms.uTime.value = clock.time;
     if (now < copyMovingUntil) {

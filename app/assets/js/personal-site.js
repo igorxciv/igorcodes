@@ -300,23 +300,10 @@
     let frameRequest = null;
     let windowStart = 0;
     let frameCount = 0;
-    let isHostVisible = true;
-
-    const hostObserver = new IntersectionObserver((entries) => {
-      isHostVisible = entries.at(-1).isIntersecting;
-    });
-
-    // Paused time is ignored: a window only counts while the tab is visible
-    // and the host is in view, and starts again after either changes.
-    const restartWindow = () => {
-      windowStart = 0;
-    };
+    let isHostVisible = false;
+    let settled = false;
 
     const measure = (now) => {
-      if (document.hidden || !isHostVisible) {
-        restartWindow();
-        return;
-      }
       if (windowStart === 0) {
         windowStart = now;
         frameCount = 0;
@@ -340,22 +327,40 @@
       measure(now);
     };
 
+    // Match the scene's pause policy. Don't keep requesting frames while
+    // offscreen, and never count a pause as a slow frame.
+    const syncWatch = () => {
+      if (settled && isHostVisible && !document.hidden) {
+        frameRequest ??= window.requestAnimationFrame(tick);
+      } else {
+        window.cancelAnimationFrame(frameRequest);
+        frameRequest = null;
+        windowStart = 0;
+      }
+    };
+
+    const hostObserver = new IntersectionObserver((entries) => {
+      isHostVisible = entries.at(-1).isIntersecting;
+      syncWatch();
+    });
+
     const stop = () => {
       window.clearTimeout(settleTimer);
-      window.cancelAnimationFrame(frameRequest);
       hostObserver.disconnect();
-      document.removeEventListener("visibilitychange", restartWindow);
+      document.removeEventListener("visibilitychange", syncWatch);
       settleTimer = null;
-      frameRequest = null;
+      settled = false;
+      isHostVisible = false;
+      syncWatch();
     };
 
     const start = () => {
       stop();
-      restartWindow();
       hostObserver.observe(host);
-      document.addEventListener("visibilitychange", restartWindow);
+      document.addEventListener("visibilitychange", syncWatch);
       settleTimer = window.setTimeout(() => {
-        frameRequest = window.requestAnimationFrame(tick);
+        settled = true;
+        syncWatch();
       }, FRAME_WATCH_SETTLE_MS);
     };
 

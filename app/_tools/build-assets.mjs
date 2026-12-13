@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { gzipSync } from "node:zlib";
 
 import { bundle as bundleCss } from "lightningcss";
 import { rolldown } from "rolldown";
@@ -93,6 +94,22 @@ async function buildSceneAccents(scene) {
   return writeHashed(label, `scene-${scene.season}-accents`, ".js", code);
 }
 
+// Scenes keep independent source folders. Identical models and textures
+// share a single immutable URL, even when their source filenames differ.
+const sceneAssets = new Map();
+function writeSceneAsset(file, content) {
+  const ext = path.extname(file);
+  const key = hashContent(content) + ext;
+  if (!sceneAssets.has(key)) {
+    const model = ext === ".glb";
+    const bytes = model ? gzipSync(content, { level: 9 }) : content;
+    const suffix = model ? ".glb.gz" : ext;
+    const url = writeHashed("scene asset", "scene", suffix, bytes);
+    sceneAssets.set(key, { url, bytes, suffix });
+  }
+  return sceneAssets.get(key);
+}
+
 async function buildSceneAmbient(scene) {
   const label = `scene ${scene.season} ambient`;
   const { code } = await bundleJs(path.join(scene.dir, "ambient.js"), "es");
@@ -101,14 +118,12 @@ async function buildSceneAmbient(scene) {
   const assets = {};
   for (const file of scene.assetFiles) {
     const content = await readFile(path.join(scene.dir, "assets", file));
-    const { name, ext } = path.parse(file);
-    assets[file] = await writeHashed(
-      `${label} ${file}`,
-      `scene-${scene.season}-${name}`,
-      ext,
-      content,
-    );
-    measured.push({ name: file, content });
+    const asset = writeSceneAsset(file, content);
+    assets[file] = await asset.url;
+    measured.push({
+      name: path.parse(file).name + asset.suffix,
+      content: asset.bytes,
+    });
   }
 
   checkSceneBudget(scene.season, measured);

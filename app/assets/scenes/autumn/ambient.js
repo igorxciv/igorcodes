@@ -54,8 +54,9 @@ import {
   VSMShadowMap,
   WebGLRenderer,
 } from "three";
-import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { mergeVertices } from "three/addons/utils/BufferGeometryUtils.js";
+import { createLightClock, lightLandscape } from "../../js/scene-light.mjs";
+import { loadSceneModel } from "../../js/scene-model.mjs";
 
 const FOV = 30;
 const CAMERA_Y = 1.25;
@@ -388,6 +389,7 @@ function createPalette() {
     },
     soil: { value: new Color() },
     mist: { value: new Color() },
+    altitude: { value: 1 },
     crown: { value: new Vector4() },
     contour: { value: 0 },
   };
@@ -404,6 +406,7 @@ const LITTER_GLSL = `
   uniform float uLitter;
   varying vec3 vGround;
   uniform vec3 uMist;
+  uniform float uAltitude;
   uniform vec4 uCrown;
   uniform float uTime;
   uniform float uGust;
@@ -413,7 +416,7 @@ const LITTER_GLSL = `
   float canopyShade(vec2 p) {
     vec2 d = (p - uCrown.xy) / uCrown.z;
     vec2 q = vec2(dot(d, vec2(0.88, -0.48)), dot(d, vec2(0.48, 0.88)));
-    vec2 footprint = (q - vec2(1.8, 0.0)) / vec2(3.8, 2.1);
+    vec2 footprint = vec2((q.x * uAltitude - 1.8) / 3.8, q.y / 2.1);
     float cover = 1.0 - smoothstep(0.32, 1.0, dot(footprint, footprint));
     q.x -= uGust * 0.36;
     float gaps = sin(q.x * 5.0 + sin(q.y * 6.0 + uTime * 0.6))
@@ -467,6 +470,7 @@ function createGroundMaterial(palette, cover) {
       uGust: WIND.uGust,
       uCrown: palette.crown,
       uMist: palette.mist,
+      uAltitude: palette.altitude,
       uTones: palette.tones,
       uSoil: palette.soil,
       uLitter: { value: 0.12 + 0.7 * cover },
@@ -609,7 +613,7 @@ function createLeafLitter(cover) {
 async function loadPine(assets) {
   const textures = new TextureLoader();
   const [gltf, foliage, bark] = await Promise.all([
-    new GLTFLoader().loadAsync(assets["pine.glb"]),
+    loadSceneModel(assets["pine.glb"]),
     textures.loadAsync(assets["pine-foliage.webp"]),
     textures.loadAsync(assets["pine-bark.webp"]),
   ]);
@@ -2163,12 +2167,8 @@ function buildWorld(stage, pine, context) {
 
 function applyTheme(stage, world, theme) {
   const look = foliageLook(theme, world.progress);
-  const { sun, hemisphere, renderer, scene, host } = stage;
+  const { hemisphere, renderer, scene, host } = stage;
 
-  sun.color.set(look.sun);
-  sun.intensity = look.sunIntensity;
-  sun.position.set(...look.sunPosition);
-  hemisphere.color.set(look.sky);
   hemisphere.groundColor.set(look.bounce);
   hemisphere.intensity = look.hemisphereIntensity;
   renderer.toneMappingExposure = look.exposure;
@@ -2183,7 +2183,6 @@ function applyTheme(stage, world, theme) {
     palette.tones.value[index].set(tone);
   });
   palette.soil.value.set(look.soil);
-  palette.mist.value.set(look.mist);
   palette.contour.value = look.leafContour;
 
   world.environment.applyTheme(look);
@@ -2433,6 +2432,12 @@ export async function mount(host, context) {
   }
 
   const tracking = trackPointer(stage, isLighter);
+  const updateLight = createLightClock((name, light) => {
+    const look = THEMES[name] ?? THEMES.dark;
+    lightLandscape(stage, look, light);
+    world.palette.altitude.value = light.altitude;
+    world.palette.mist.value.set(look.mist).lerp(light.tint, 0.24);
+  });
   const clock = { time: 0, delta: 0 };
   let frameRequest = null;
   let lastFrame = 0;
@@ -2464,6 +2469,7 @@ export async function mount(host, context) {
     clock.delta = Math.min(elapsed, 100) / 1000;
     clock.time += clock.delta;
 
+    updateLight(now, theme);
     if (now < copyMovingUntil) {
       world.copyGuard.measure();
     }

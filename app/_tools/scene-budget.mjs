@@ -1,8 +1,8 @@
 // Transfer cap for one scene's ambient layer: its script plus every binary
 // file it loads. The same figure applies to every season.
 //
-// Sizes are brotli at maximum quality, except .glb files, which count at raw
-// size because the host may serve them uncompressed. This is a regression
+// Sizes are brotli at maximum quality, except raw and precompressed models,
+// which count at their exact on-disk size. This is a regression
 // guard, not a promise: Vercel compresses at a lower quality and may deliver
 // roughly 10% more.
 import path from "node:path";
@@ -10,7 +10,7 @@ import { brotliCompressSync, constants } from "node:zlib";
 
 export const SCENE_TRANSFER_CAP_BYTES = 200_000;
 
-const RAW_EXTENSIONS = new Set([".glb"]);
+const RAW_EXTENSIONS = new Set([".glb", ".gz"]);
 
 const brotliSize = (content) =>
   brotliCompressSync(content, {

@@ -68,6 +68,20 @@ Combine the parameters with `&` to preview a specific stage or occasion.
 Progress changes only the ambient layer. It leaves the occasion dates and
 saved preferences alone.
 
+Lighting follows the visitor's local clock and updates once a minute while
+the scene is visible. Preview a fixed time with `?time=HH:MM` (24-hour clock),
+for example `?progress=0.5&time=06:30`. Try `12:30`, `18:00`, and `22:00` to
+compare midday, sunset, and night. These are artistic lighting cues at fixed
+local times. They require no location access and leave the page theme alone.
+
+## Scene assets
+
+Keep geometry-only GLBs in the scene's own `assets/` folder. Load them with
+`loadSceneModel` from `app/assets/js/scene-model.mjs`. Development serves the
+originals and production gzips them. Identical models and textures share a
+single hashed URL across scenes. The 200 kB check still counts the full
+download for each scene.
+
 ## Environment variables
 
 All are optional; sensible defaults apply.

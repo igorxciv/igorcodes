@@ -25,6 +25,7 @@ import {
   Vector3,
   WebGLRenderer,
 } from "three";
+import { createLightClock } from "../../js/scene-light.mjs";
 
 const FOV = 30;
 const CAMERA_Y = 1;
@@ -917,13 +918,10 @@ function createMeadow(shared, growth, ripeness) {
     const stalk = stalkMaterial.uniforms;
     stalk.uRoot.value.set(look.grassRoot);
     stalk.uTip.value.set(look.grassTip);
-    stalk.uBacklight.value.set(look.backlight);
     // The first seed heads turn straw gold before the rest of the meadow.
     stalk.uTint.value
       .set(look.grassTint)
       .lerp(new Color(look.heart), ripeness * 0.72);
-    stalk.uSheen.value.set(look.grassSheen);
-    stalk.uSheenAmount.value = look.sheen;
 
     const head = headMaterial.uniforms;
     head.uPetal.value.set(look.petal);
@@ -947,8 +945,22 @@ function createMeadow(shared, growth, ripeness) {
     stalkMaterial.uniforms.uWidth.value = form.bladeWidth;
   };
 
+  const applyLight = (look, light) => {
+    const stalk = stalkMaterial.uniforms;
+    // Preserve the moonlit palette in the dark theme and keep the dew
+    // and seed heads in the same light as the grass beneath them.
+    stalk.uBacklight.value
+      .set(look.backlight)
+      .lerp(light.tint, look.isNight ? 0.24 : 0.5)
+      .multiplyScalar(light.intensity / light.altitude);
+    stalk.uSheen.value.set(look.grassSheen).lerp(light.tint, 0.42);
+    stalk.uSheenAmount.value = look.sheen * light.intensity;
+    shared.uHaze.value = look.haze / Math.sqrt(light.altitude);
+  };
+
   return {
     meshes: [grass, stems, heads, bladeDetails, butterflies.mesh],
+    applyLight,
     applyTheme,
     applyForm,
   };
@@ -1048,7 +1060,6 @@ function applyTheme(stage, world, theme) {
   // Haze in the page background colour; accent blooms in the site accent.
   readPageColor(stage.host, "--fm-bg", shared.uBackground.value);
   readPageColor(stage.host, "--fm-accent", accent);
-  shared.uHaze.value = look.haze;
   meadow.applyTheme(look, accent);
 
   // Night has fireflies; day has dandelion seeds.
@@ -1298,6 +1309,9 @@ export async function mount(host, context) {
   }
 
   const tracking = respondsToPointer(isLighter) ? trackPointer(stage) : null;
+  const updateLight = createLightClock((name, light) => {
+    world.meadow.applyLight(THEMES[name] ?? THEMES.dark, light);
+  });
   const clock = { time: 0, delta: 0 };
   let frameRequest = null;
   let lastFrame = 0;
@@ -1341,6 +1355,7 @@ export async function mount(host, context) {
     clock.delta = Math.min(elapsed, 100) / 1000;
     clock.time += clock.delta;
 
+    updateLight(now, theme);
     world.shared.uTime.value = clock.time;
     followPointer();
     if (stage.hasRoom) {

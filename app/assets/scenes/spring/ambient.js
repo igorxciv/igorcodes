@@ -41,6 +41,7 @@ import {
   Vector4,
   WebGLRenderer,
 } from "three";
+import { createLightClock } from "../../js/scene-light.mjs";
 
 // ---------------------------------------------------------------- constants
 
@@ -1895,9 +1896,6 @@ function buildWorld(stage, progress) {
 
   const bird = createBird();
 
-  const key = stage.key;
-  key.position.set(-6 * SIDE, 9, 7);
-
   const layer = new Group();
   stage.scene.add(layer, petals.mesh, bird.group);
 
@@ -1936,25 +1934,21 @@ function buildWorld(stage, progress) {
 
 function applyTheme(stage, world, theme) {
   const look = THEMES[theme] ?? THEMES.dark;
-  const { hemisphere, key, host } = stage;
+  const { hemisphere, host } = stage;
 
   hemisphere.color.set(look.sky);
   hemisphere.groundColor.set(look.ground);
   hemisphere.intensity = look.hemisphere;
-  key.color.set(look.key);
-  key.intensity = look.keyIntensity;
 
   readPageColor(host, "--fm-bg", world.shared.uBackground.value);
   world.shared.uHaze.value = look.haze;
 
   const cluster = world.clusterMaterial.uniforms;
-  cluster.uPetalEdge.value.set(look.petalEdge);
   cluster.uPetalBase.value.set(look.petalBase);
   cluster.uCentre.value.set(look.centre);
   cluster.uStamen.value.set(look.stamen);
   cluster.uContour.value.set(look.contour);
   cluster.uContourAmount.value = look.contourAmount;
-  cluster.uShade.value.set(look.shade);
   cluster.uLeaf.value.set(look.leaf);
 
   const petal = world.petals.uniforms;
@@ -1966,7 +1960,6 @@ function applyTheme(stage, world, theme) {
   petal.uShade.value.set(look.shade);
 
   world.barkMaterial.color.set(look.bark);
-  world.barkRim.color.value.set(look.barkRim);
   world.barkRim.amount.value = look.barkRimAmount;
 
   const blade = world.bladeMaterial.uniforms;
@@ -2186,6 +2179,20 @@ export async function mount(host, context) {
   }
 
   const tracking = respondsToPointer(isLighter) ? trackPointer(stage) : null;
+  const updateLight = createLightClock((name, light) => {
+    const look = THEMES[name] ?? THEMES.dark;
+    const { key } = stage;
+    key.position.set(-6 * SIDE, 9 * light.altitude, 7);
+    key.color.set(look.key).lerp(light.tint, 0.44);
+    key.intensity = look.keyIntensity * light.intensity;
+    // The moving petals share the light direction. Only tint the canopy,
+    // keeping the palette used for text contrast on falling petals intact.
+    world.lightDir.copy(key.position).normalize();
+    const cluster = world.clusterMaterial.uniforms;
+    cluster.uPetalEdge.value.set(look.petalEdge).lerp(light.tint, 0.29);
+    cluster.uShade.value.set(look.shade).lerp(light.tint, 0.12);
+    world.barkRim.color.value.set(look.barkRim).lerp(light.tint, 0.42);
+  });
   const clock = { time: 0, delta: 0 };
   let frameRequest = null;
   let lastFrame = 0;
@@ -2211,6 +2218,7 @@ export async function mount(host, context) {
     clock.delta = Math.min(elapsed, 100) / 1000;
     clock.time += clock.delta;
 
+    updateLight(now, theme);
     world.shared.uTime.value = clock.time;
     world.petals.uniforms.uTime.value = clock.time;
     if (stage.hasRoom) {
