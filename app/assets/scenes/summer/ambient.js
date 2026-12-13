@@ -20,6 +20,7 @@ import {
   Scene,
   ShaderMaterial,
   SRGBColorSpace,
+  Vector2,
   Vector3,
   WebGLRenderer,
 } from "three";
@@ -119,6 +120,7 @@ const THEMES = {
     petalContourAmount: 0.35,
     heart: "#b99a3a",
     bloom: 0.62,
+    wing: "#a4daca",
     firefly: "#d9ff66",
   },
   light: {
@@ -134,6 +136,7 @@ const THEMES = {
     petalContourAmount: 0.85,
     heart: "#f0b400",
     bloom: 1,
+    wing: "#f39836",
     fluff: "#8a7e66",
     fluffCore: "#ffffff",
     husk: "#5f4526",
@@ -456,6 +459,82 @@ const FLOAT_GLSL = `
     return p;
   }`;
 
+// Follow the same bending stalks as the flowers, even when the pointer
+// brushes them. Pause on each blossom before arcing back to its neighbour.
+const BUTTERFLY_VERTEX_SHADER = `
+  ${MEADOW_GLSL}
+  uniform vec2 uCopyEdge;
+  attribute vec4 aFrom;
+  attribute vec4 aTo;
+  varying vec2 vWing;
+  varying float vLight;
+  varying float vVisibility;
+
+  vec3 perch(vec4 stalk) {
+    return stalkPoint(stalk.xy, stalkHeight(stalk.x, stalk.z), stalk.w, 1.0);
+  }
+
+  void main() {
+    float phase = aFrom.w * 13.0;
+    float time = uTime * (0.15 + 0.04 * aTo.w) + phase;
+    float leg = mod(time, 2.0);
+    float t = smoothstep(0.2, 0.8, 1.0 - abs(leg - 1.0));
+    float flight = max(0.0, sin(t * 3.14159));
+    vec3 p = mix(perch(aFrom), perch(aTo), t);
+    p.x += flight * (0.13 * sin(uTime * 3.1) - sign(aFrom.x) * 0.34);
+    p.z += 0.07 + flight * 0.2;
+    p.y += 0.066 + flight * (0.42 + 0.065 * sin(uTime * 5.3 + phase));
+    // A leaning flower can carry a visitor into the clearing. Leave
+    // enough room for the entire wingspan beside or below the copy.
+    vec4 mv = viewMatrix * vec4(p, 1.0);
+    vec4 clip = projectionMatrix * mv;
+    vec2 edge = vec2(abs(clip.x), clip.y) - uCopyEdge * clip.w;
+    float room = max(edge.x * uAspect, -edge.y) / projectionMatrix[1][1];
+    vVisibility = smoothstep(0.24, 0.4, room);
+
+    // Hinged wings on either side of a narrow body. Slow folds at rest
+    // give way to faster, deeper wing beats on takeoff.
+    float beat = sin(uTime * 33.0 + phase + sin(uTime * 3.2));
+    float fold = mix(0.84 + 0.28 * sin(time * 12.0), 0.54 + 0.69 * beat, sqrt(flight));
+    float x = sign(position.x) * (abs(position.x) > 0.4 ? 1.0 : 0.07);
+    vWing = vec2(x, position.y * 2.0);
+    float span = abs(x) - 0.07;
+    vec3 wing = vec3(sign(x) * (0.07 + span * cos(fold)), vWing.y * 0.8, span * sin(fold));
+    wing.yz = mat2(0.92, -0.39, 0.39, 0.92) * wing.yz;
+    float bank = 0.44 * sin(time * 3.14159) + 0.19 * sin(uTime * 2.0) * flight;
+    wing.xy = mat2(cos(bank), sin(bank), -sin(bank), cos(bank)) * wing.xy;
+    vLight = 0.68 + 0.32 * cos(fold + x * 0.55);
+    mv.xyz += wing * 0.16;
+    gl_Position = projectionMatrix * mv;
+  }`;
+
+const BUTTERFLY_FRAGMENT_SHADER = `
+  uniform vec3 uWing;
+  varying vec2 vWing;
+  varying float vLight;
+  varying float vVisibility;
+
+  void main() {
+    vec2 p = vec2(abs(vWing.x), vWing.y);
+    float fore = length(vec2(p.x - 0.51, p.y - 0.46 * p.x - 0.11) / vec2(0.48, 0.48));
+    float hind = length((p - vec2(0.39, -0.32)) / vec2(0.37, 0.51));
+    float body = length(p / vec2(0.078, 0.62));
+    float wing = min(fore, hind);
+    float d = min(wing, body);
+    float aa = max(0.02, fwidth(d) * 0.55);
+    float alpha = (1.0 - smoothstep(1.0 - aa, 1.0 + aa, d)) * vVisibility;
+    if (alpha < 0.01) discard;
+    vec3 ink = vec3(0.036, 0.026, 0.042);
+    float vein = abs(sin(atan(p.y, p.x) * 9.0));
+    vec3 col = uWing * (0.62 + 0.38 * smoothstep(0.0, 0.4, vein)) * vLight;
+    col = mix(col, ink, smoothstep(0.68, 0.88, wing));
+    float spot = length(p - vec2(0.72, 0.64));
+    col = mix(col, vec3(1.0, 0.93, 0.72), 1.0 - smoothstep(0.055, 0.13, spot));
+    col = mix(col, ink, 1.0 - smoothstep(0.72, 1.05, body));
+    gl_FragColor = vec4(col, alpha);
+    #include <colorspace_fragment>
+  }`;
+
 const FIREFLY_VERTEX_SHADER = `
   ${MEADOW_GLSL}
   ${FLOAT_GLSL}
@@ -659,6 +738,58 @@ function createStalks(material, stalks, stemFlag) {
   return mesh;
 }
 
+// A copper butterfly by day, a pale green moth at night. Choose a pair
+// from each side's nearest open flower patches, keeping the centre clear.
+function createButterflies(shared, flowers) {
+  const geometry = instanced(new PlaneGeometry(1, 1, 3, 1));
+  const from = new InstancedBufferAttribute(new Float32Array(8), 4);
+  const to = new InstancedBufferAttribute(new Float32Array(8), 4);
+  geometry.setAttribute("aFrom", from);
+  geometry.setAttribute("aTo", to);
+  const material = new ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    uniforms: { ...shared, uWing: { value: new Color() } },
+    vertexShader: BUTTERFLY_VERTEX_SHADER,
+    fragmentShader: BUTTERFLY_FRAGMENT_SHADER,
+  });
+  const mesh = new Mesh(geometry, material);
+  mesh.frustumCulled = false;
+  mesh.renderOrder = 2;
+
+  const nearestPatch = (count, side) => {
+    let best = -Infinity;
+    let patch = -1;
+    for (let i = 0; i + 2 < count; i += 3) {
+      const u = flowers[i * 4] * side;
+      const z = flowers[i * 4 + 1];
+      if (u > 0.62 && u < 0.95 && z > best) {
+        best = z;
+        patch = i * 4;
+      }
+    }
+    return patch;
+  };
+  const settle = (count, limit) => {
+    geometry.instanceCount = 0;
+    for (const side of [-1, 1]) {
+      const patch = nearestPatch(count, side);
+      if (patch >= 0) {
+        const offset = geometry.instanceCount * 4;
+        from.set(flowers.subarray(patch, patch + 4), offset);
+        to.set(flowers.subarray(patch + 8, patch + 12), offset);
+        geometry.instanceCount++;
+        if (geometry.instanceCount === limit) {
+          break;
+        }
+      }
+    }
+    from.needsUpdate = true;
+    to.needsUpdate = true;
+  };
+  return { mesh, settle };
+}
+
 function createMeadow(shared, growth, ripeness) {
   const random = createRandom(11);
 
@@ -684,6 +815,7 @@ function createMeadow(shared, growth, ripeness) {
     blooms[index] = index % 4 === 3 ? 1 : 0;
   }
 
+  const butterflies = createButterflies(shared, flowers);
   const stalkMaterial = new ShaderMaterial({
     uniforms: {
       ...shared,
@@ -775,6 +907,7 @@ function createMeadow(shared, growth, ripeness) {
     head.uHeart.value.set(look.heart);
     head.uAccent.value.copy(accent);
     head.uBloomLight.value = look.bloom;
+    butterflies.mesh.material.uniforms.uWing.value.set(look.wing);
   };
 
   const applyForm = (form) => {
@@ -785,10 +918,15 @@ function createMeadow(shared, growth, ripeness) {
     const openFlowers = Math.round(form.flowers * (0.32 + 0.68 * growth));
     stems.geometry.instanceCount = openFlowers;
     headGeometry.instanceCount = openFlowers;
+    butterflies.settle(openFlowers, form === FORMS.full ? 2 : 1);
     stalkMaterial.uniforms.uWidth.value = form.bladeWidth;
   };
 
-  return { meshes: [grass, stems, heads, bladeDetails], applyTheme, applyForm };
+  return {
+    meshes: [grass, stems, heads, bladeDetails, butterflies.mesh],
+    applyTheme,
+    applyForm,
+  };
 }
 
 // ---------------------------------------------------------------- particles
@@ -852,6 +990,7 @@ function buildWorld(stage, progress) {
     uEdge: { value: 0.5 },
     uClearing: { value: 0.05 },
     uPointer: { value: new Vector3() },
+    uCopyEdge: { value: new Vector2() },
     uBackground: { value: new Color() },
     uHaze: { value: 0.6 },
   };
@@ -1016,7 +1155,8 @@ function layOut(stage, world) {
   camera.aspect = width / height;
   camera.updateProjectionMatrix();
 
-  const shape = shapeMeadow(camera.aspect, measureCopy(stage, width, height));
+  const copy = measureCopy(stage, width, height);
+  const shape = shapeMeadow(camera.aspect, copy);
   // With no room below the copy the scene steps aside: nothing is drawn
   // rather than drawing behind text.
   stage.hasRoom = shape !== null;
@@ -1027,6 +1167,7 @@ function layOut(stage, world) {
   const { shared } = world;
   shared.uSpan.value = HALF_FOV_TAN * camera.aspect;
   shared.uAspect.value = camera.aspect;
+  shared.uCopyEdge.value.set(copy.halfWidth, 2 * copy.below - 1);
   // Scale down from the height that already clears the text. Every stem,
   // seed and firefly uses this same envelope.
   const heightScale = 0.72 + 0.28 * world.growth;

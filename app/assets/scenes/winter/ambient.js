@@ -748,11 +748,9 @@ function createPines(pine, warmth, cover) {
   return { trees };
 }
 
-// ---------------------------------------------------------------- Christmas
-
 // Points on the outer branch tips of one tree, in the tree group's space:
 // foliage vertices near the silhouette.
-function findBranchTips(tree, random, index) {
+function findBranchTips(tree, random, index, lit) {
   let foliage = null;
   tree.model.traverse((object) => {
     if (object.isMesh && isFoliage(object)) {
@@ -792,6 +790,9 @@ function findBranchTips(tree, random, index) {
       }
     }
   }
+  if (!lit) {
+    return tips;
+  }
   // Only the Christmas trees need separate foliage buffers. The first
   // keeps the original geometry so disposal still follows the scene graph.
   if (index > 0) {
@@ -811,6 +812,8 @@ function findBranchTips(tree, random, index) {
   foliage.geometry.setAttribute("spill", new BufferAttribute(spill, 1));
   return tips;
 }
+
+// ---------------------------------------------------------------- Christmas
 
 // One instanced strip of lights per pine. A soft halo surrounds the hot
 // core at night. In daylight just the glossy coloured ornament remains.
@@ -866,7 +869,8 @@ function createChristmas(trees, warmth) {
   });
 
   trees.forEach((tree, index) => {
-    const tips = findBranchTips(tree, random, index);
+    const tips = findBranchTips(tree, random, index, true);
+    tree.tips = tips;
     const bulbs = new Float32Array(tips.length * 4);
     tips.forEach((tip, i) => {
       tip.toArray(bulbs, i * 4);
@@ -901,6 +905,8 @@ function createChristmas(trees, warmth) {
 const FLAKE_VERTEX_SHADER = `
   attribute vec4 seed;
   uniform float uTime;
+  uniform vec3 uBranches[BRANCH_COUNT];
+  uniform float uCover;
   uniform float uFocus;
   uniform vec3 uBox;
   uniform float uSize;
@@ -909,6 +915,7 @@ const FLAKE_VERTEX_SHADER = `
   varying float vAlpha;
   varying float vBlur;
   varying float vSeed;
+  varying float vPowder;
   void main() {
     float fall = mix(0.55, 1.25, seed.w);
     vec3 p = seed.xyz * uBox;
@@ -921,12 +928,29 @@ const FLAKE_VERTEX_SHADER = `
       cos(uTime * 0.5 + seed.y * 23.0)) * 0.25;
     p.xz += drift + vec2(gust * 1.6 + uTime * 0.12, 0.0);
     p = mod(p, uBox) - vec3(uBox.x * 0.5, 1.0, uBox.z * 0.5 + 4.0);
+
+    // Reserve a handful of flakes for snow slipping off a branch. The
+    // clump breaks apart as it accelerates, then disperses into the air.
+    vPowder = 0.0;
+    float opacity = 1.0;
+    if (gl_InstanceID < 18) {
+      vPowder = 1.0;
+      float cycle = (uTime + 4.0) / 8.0;
+      float age = fract(cycle) * 8.0 - 0.22 * seed.z;
+      float t = clamp(age, 0.0, 1.2);
+      p = uBranches[int(mod(floor(cycle), float(BRANCH_COUNT)))];
+      p.x += (seed.x - 0.5) * (0.07 + 0.52 * t) + gust * 0.23 * t;
+      p.y -= t * t * (0.95 + seed.w * 1.15);
+      p.z += 0.03 + seed.y * t * 0.32;
+      opacity = smoothstep(0.0, 0.1, age) * (1.0 - smoothstep(0.55, 1.2, age))
+        * mix(0.25, 1.0, uCover);
+    }
     vec4 mv = viewMatrix * vec4(p, 1.0);
     // Flakes away from the focal depth grow, blur and fade.
     float base = mix(0.03, 0.075, seed.w * seed.w) * uSize;
     float coc = abs(-mv.z - uFocus) * 0.011;
     float size = base + coc;
-    vAlpha = (base * base) / (size * size);
+    vAlpha = opacity * (base * base) / (size * size);
     vBlur = clamp(coc / size, 0.0, 1.0);
     float ang = seed.x * 6.283 + uTime * (seed.y - 0.5) * 3.0;
     mat2 r = mat2(cos(ang), -sin(ang), sin(ang), cos(ang));
@@ -954,6 +978,7 @@ const FLAKE_FRAGMENT_SHADER = `
   varying float vAlpha;
   varying float vBlur;
   varying float vSeed;
+  varying float vPowder;
   void main() {
     // A lumpy outline, not a disc.
     float r = length(vUv);
@@ -969,7 +994,8 @@ const FLAKE_FRAGMENT_SHADER = `
       vec4 line = uCopyLines[i];
       vec2 outside = max(line.xy - gl_FragCoord.xy, gl_FragCoord.xy - line.zw);
       float near = 1.0 - smoothstep(uCopyEdge.x, uCopyEdge.y, length(max(outside, 0.0)));
-      cap = min(cap, mix(1.0, uCopyCaps[i], near));
+      // The powder can overlap many times, so keep it clear of text.
+      cap = min(cap, mix(1.0, uCopyCaps[i] * (1.0 - vPowder), near));
     }
     alpha = min(alpha, cap);
     if (alpha < 0.004) discard;
@@ -981,7 +1007,29 @@ const FLAKE_FRAGMENT_SHADER = `
   }`;
 
 // One instanced-quad mesh, one draw call, animated in the vertex shader.
-function createSnowfall() {
+function createSnowfall(trees, cover) {
+  // Two camera-facing tips per tree. Reuse the Christmas light anchors
+  // when present, leaving the shared foliage buffers alone otherwise.
+  const sample = createRandom(451);
+  const tips = trees.map((tree, i) => {
+    const candidates = tree.tips ?? findBranchTips(tree, sample, i, false);
+    return candidates
+      .filter((p) => p.y > tree.height * 0.35)
+      .sort((a, b) => b.z - a.z)
+      .slice(0, 2);
+  });
+  const branches = Array.from(
+    { length: trees.length * 2 },
+    () => new Vector3(),
+  );
+  const place = (tree, index) => {
+    for (const [i, tip] of tips[index].entries()) {
+      branches[index + i * trees.length]
+        .copy(tip)
+        .multiplyScalar(tree.group.scale.x)
+        .add(tree.group.position);
+    }
+  };
   const random = createRandom(7);
   const geometry = new InstancedBufferGeometry().copy(new PlaneGeometry(1, 1));
   const seeds = new Float32Array(MAX_FLAKES * 4);
@@ -993,9 +1041,11 @@ function createSnowfall() {
   const material = new ShaderMaterial({
     transparent: true,
     depthWrite: false,
-    defines: { MAX_COPY_LINES },
+    defines: { MAX_COPY_LINES, BRANCH_COUNT: branches.length },
     uniforms: {
       uTime: { value: 0 },
+      uBranches: { value: branches },
+      uCover: { value: cover },
       uColor: { value: new Color() },
       uOpacity: { value: 1 },
       uShade: { value: new Color() },
@@ -1027,7 +1077,7 @@ function createSnowfall() {
     material.uniforms.uSize.value = look.flakeSize;
   };
 
-  return { mesh, geometry, uniforms: material.uniforms, applyTheme };
+  return { mesh, geometry, uniforms: material.uniforms, applyTheme, place };
 }
 
 // ---------------------------------------------------------------- copy guard
@@ -1247,13 +1297,13 @@ function buildWorld(stage, pine, context) {
 
   const snowman = createSnowman(snow.snow, cover);
   const pines = createPines(pine, warmth, cover);
-  const snowfall = createSnowfall();
+  const christmas = warmth ? createChristmas(pines.trees, warmth) : null;
+  const snowfall = createSnowfall(pines.trees, cover);
   const flakeShare = 0.55 + 0.45 * cover;
   snowfall.geometry.instanceCount = Math.round(form.flakes * flakeShare);
   const copyGuard = createCopyGuard(stage, snowfall.uniforms);
   const blobShadows = createBlobShadows(pines.trees.length + 1, heightAt);
   blobShadows.group.visible = form.shadowMap === 0;
-  const christmas = warmth ? createChristmas(pines.trees, warmth) : null;
 
   stage.scene.add(
     ground,
@@ -1328,6 +1378,7 @@ function layOut(stage, world) {
     const x = xAt(fraction, z);
     tree.group.position.set(x, world.heightAt(x, z) - 0.06, z);
     tree.group.scale.setScalar(scale);
+    world.snowfall.place(tree, index);
     world.snow.patches[index].set(x, z, treeHeight * 0.32 * scale);
     world.blobShadows.place(index, { x, z }, treeHeight * 0.22 * scale);
   });

@@ -1360,6 +1360,8 @@ function createBird() {
   });
 
   const head = new Group();
+  // Turn at the neck before dipping the bill towards either shoulder.
+  head.rotation.order = "YXZ";
   head.position.set(0, 0.56, 0.16);
   head.add(ellipsoid(accent, [0.19, 0.18, 0.19], [0, 0.04, 0.02]));
   head.add(ellipsoid(belly, [0.13, 0.1, 0.12], [0, -0.04, 0.1]));
@@ -1396,13 +1398,15 @@ function createBird() {
   return { group, body, head, tail, wings, eyes, accent, wing, belly };
 }
 
-// Every few seconds the bird either hops a little way along the bough or
-// flutters its wings.
-function startNextMove(state, now) {
-  if (now < state.nextMove || state.hop || state.flutter) {
+// Save preening for idle moments so the bird can still follow the pointer.
+function startNextMove(state, now, isWatching) {
+  if (now < state.nextMove) {
     return;
   }
-  if (Math.random() < 0.6) {
+  if (!isWatching && now >= state.nextPreen) {
+    state.preen = { start: now, side: state.bodyYaw < 0 ? 1 : -1 };
+    state.nextPreen = now + 15 + Math.random() * 9;
+  } else if (Math.random() < 0.6) {
     const step =
       (Math.random() < 0.5 ? -1 : 1) * (0.025 + Math.random() * 0.03);
     const to = MathUtils.clamp(state.at + step, state.min, state.max);
@@ -1413,11 +1417,22 @@ function startNextMove(state, now) {
   state.nextMove = now + 4 + Math.random() * 6;
 }
 
-// Moves the current hop or flutter on. Returns how high the bird is off the
-// bough, in body lengths, and how far its wings are open.
-function advanceMove(state, now) {
+function advanceMove(state, now, isWatching) {
   let lift = 0;
   let flap = 0;
+  let preen = 0;
+  if (state.preen) {
+    const age = now - state.preen.start;
+    if (isWatching || age >= 1.8) {
+      state.preen = null;
+    } else {
+      // Tuck the head, make two short strokes, then ease upright.
+      preen =
+        state.preen.side *
+        MathUtils.smoothstep(age, 0, 0.42) *
+        (1 - MathUtils.smoothstep(age, 1.35, 1.8));
+    }
+  }
   if (state.hop) {
     const progress = Math.min((now - state.hop.start) / state.hop.duration, 1);
     state.at = MathUtils.lerp(state.hop.from, state.hop.to, progress);
@@ -1437,7 +1452,7 @@ function advanceMove(state, now) {
       lift = Math.max(lift, envelope * 0.12);
     }
   }
-  return { lift, flap };
+  return { lift, flap, preen };
 }
 
 // Stands the bird on the bough at its current place along it.
@@ -1489,15 +1504,19 @@ function aimBird(stage, world, pointer, now) {
 
 // Turns, breathes, and flicks its tail; the body turns part of the way and
 // the head does the rest.
-function poseBird(world, aim, { flap, clock }) {
+function poseBird(world, aim, { flap, preen, clock }) {
   const { bird, birdState: state } = world;
   const now = clock.time;
   const ease = 1 - 0.92 ** (clock.delta * 60);
-  state.bodyYaw += (aim.yaw * 0.55 - state.bodyYaw) * ease * 0.6;
+  const tuck = Math.abs(preen);
+  const stroke = state.preen ? Math.sin((now - state.preen.start) * 13) : 0;
+  state.bodyYaw += (aim.yaw * 0.55 - state.bodyYaw) * ease * 0.6 * (1 - tuck);
   bird.body.rotation.y = state.bodyYaw;
-  bird.head.rotation.y +=
-    (aim.yaw - state.bodyYaw - bird.head.rotation.y) * ease;
-  bird.head.rotation.x += (aim.pitch - bird.head.rotation.x) * ease;
+  const yaw =
+    (aim.yaw - state.bodyYaw) * (1 - tuck) + preen * (2.11 + 0.13 * stroke);
+  const pitch = MathUtils.lerp(aim.pitch, 0.36 + 0.14 * stroke, tuck);
+  bird.head.rotation.y += (yaw - bird.head.rotation.y) * ease;
+  bird.head.rotation.x += (pitch - bird.head.rotation.x) * ease;
   bird.head.rotation.z = Math.sin(now * 0.7) * 0.06;
 
   // A brief blink with a little variation between intervals.
@@ -1513,15 +1532,22 @@ function poseBird(world, aim, { flap, clock }) {
     0.35 * flick * Math.sin(sinceFlick * 30) -
     0.04 * Math.sin(now * 1.3);
   for (const { pivot, sideSign } of bird.wings) {
-    pivot.rotation.z = -sideSign * flap * 1.1;
+    const lift = Math.max(0, sideSign * preen) * 0.32;
+    pivot.rotation.z += (-sideSign * lift - pivot.rotation.z) * ease;
+    if (flap) {
+      pivot.rotation.z = -sideSign * flap * 1.1;
+    }
   }
 }
 
 function animateBird(stage, world, pointer, clock) {
-  startNextMove(world.birdState, clock.time);
-  const { lift, flap } = advanceMove(world.birdState, clock.time);
-  perchBird(world, lift);
-  poseBird(world, aimBird(stage, world, pointer, clock.time), { flap, clock });
+  startNextMove(world.birdState, clock.time, pointer?.isOver);
+  const move = advanceMove(world.birdState, clock.time, pointer?.isOver);
+  perchBird(world, move.lift);
+  poseBird(world, aimBird(stage, world, pointer, clock.time), {
+    ...move,
+    clock,
+  });
 }
 
 // ---------------------------------------------------------------- petals
@@ -1850,6 +1876,8 @@ function buildWorld(stage, progress) {
       max: 0.7,
       hop: null,
       flutter: null,
+      preen: null,
+      nextPreen: 3,
       nextMove: 3,
       nextGlance: 0,
       glance: 0,

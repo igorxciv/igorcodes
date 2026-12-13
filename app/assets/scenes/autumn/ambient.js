@@ -197,14 +197,13 @@ const groundHeight = (x, z) =>
   0.1 * Math.sin(x * 1.1 + z * 0.9) +
   0.04 * Math.sin(x * 3.1) * Math.sin(z * 2.7);
 
-// The slow gust every falling leaf shares; the scarecrow's sleeve sways with
-// it. The leaf shader computes the same sum.
+// A short, stronger gust sometimes interrupts the slow breeze.
 const gustAt = (time) =>
   Math.sin(time * 0.13) * 0.6 + Math.sin(time * 0.31 + 1.7) * 0.3;
 
 // The wind the tree and the scarecrow's cloth and straw move in: the shared
 // gust's strength, and the time.
-const WIND = { uGust: { value: 0 }, uTime: { value: 0 } };
+const WIND = { uGust: { value: 0 }, uTime: { value: 0 }, uLift: { value: 0 } };
 
 const nextTask = () =>
   new Promise((resolve) => {
@@ -516,6 +515,26 @@ function createLeafLitter(cover) {
     new MeshStandardMaterial({ side: DoubleSide, roughness: 0.36 }),
     Math.round(24 + 156 * cover),
   );
+  // Only the loosest leaves catch the wind. Raise the curled edge and
+  // let it settle back onto the slope without changing the instance buffers.
+  extendShader(mesh.material, {
+    uniforms: WIND,
+    vertex: {
+      common: "uniform float uLift; uniform float uTime;",
+      beginnormal_vertex: `
+        float seed = float(gl_InstanceID) * 2.39996;
+        float loose = smoothstep(0.55, 1.0, sin(seed));
+        float lift = loose * uLift * (0.72 + 0.28 * sin(seed + 9.0 * uTime));
+        float angle = lift * 0.95;
+        mat2 curl = mat2(cos(angle), sin(angle), -sin(angle), cos(angle));
+        objectNormal.xy = curl * objectNormal.xy;`,
+      begin_vertex: `
+        transformed.x += 0.5;
+        transformed.xy = curl * transformed.xy;
+        transformed.x -= 0.5;`,
+    },
+    fragment: {},
+  });
   mesh.receiveShadow = true;
   const place = (xAt, scale) => {
     const random = createRandom(111);
@@ -527,7 +546,7 @@ function createLeafLitter(cover) {
       const dx = (groundHeight(x + 0.05, z) - y) * 20;
       const dz = (groundHeight(x, z + 0.05) - y) * 20;
       pose.position.set(x, y + 0.009, z);
-      pose.rotation.set(Math.atan(dz), 0, Math.atan(dx));
+      pose.rotation.set(-Math.atan(dz), 0, Math.atan(dx));
       pose.rotateY(random() * Math.PI * 2);
       pose.scale.setScalar((0.15 + random() * 0.19) * scale);
       pose.updateMatrix();
@@ -1700,6 +1719,8 @@ const LEAF_VERTEX_SHADER = `
   attribute vec4 release;
   attribute vec4 traits;
   uniform float uTime;
+  uniform float uGust;
+  uniform float uLift;
   uniform vec3 uSource;
   uniform vec3 uSpread;
   uniform float uDrift;
@@ -1718,16 +1739,16 @@ const LEAF_VERTEX_SHADER = `
     p.y = mix(p.y, 0.05, t);
     // All of them share one slow gust; each also swings like a pendulum as
     // it falls, on its own rhythm.
-    float gust = sin(uTime * 0.13) * 0.6 + sin(uTime * 0.31 + 1.7) * 0.3;
     float rate = 1.1 + traits.y * 0.9;
     float swing = sin(uTime * rate + release.w * 40.0);
-    p.x += swing * 0.32 - t * uDrift * (0.6 + 0.4 * traits.y) - gust * 1.2 * t;
-    p.y += abs(swing) * 0.08;
+    float lift = uLift * sin(t * 3.14159) * (0.3 + 0.7 * traits.z);
+    p.x += swing * 0.32 - t * uDrift * (0.6 + 0.4 * traits.y) + uGust * 1.2 * t;
+    p.y += abs(swing) * 0.08 + lift * 0.58;
     p.z += cos(uTime * 0.6 + release.x * 30.0) * 0.3;
     vAlpha = smoothstep(0.0, 0.06, t) * (1.0 - smoothstep(0.86, 1.0, t));
 
     // Tumbling: a spin in the leaf's plane and a slower flip through it.
-    float spin = uTime * (traits.y - 0.5) * 2.4 + release.w * 6.2832;
+    float spin = uTime * (traits.y - 0.5) * 2.4 + release.w * 6.2832 + lift * 3.0;
     float flip = uTime * mix(0.7, 1.9, traits.z) + release.x * 6.2832;
     vec3 corner = vec3(position.xy * mix(0.75, 1.25, traits.z) * uSize, 0.0);
     corner.xy = mat2(cos(spin), -sin(spin), sin(spin), cos(spin)) * corner.xy;
@@ -1799,7 +1820,7 @@ function createFallingLeaves(palette) {
     side: DoubleSide,
     defines: { MAX_COPY_LINES, LEAF_TONES },
     uniforms: {
-      uTime: { value: 0 },
+      ...WIND,
       uSource: { value: new Vector3() },
       uSpread: { value: new Vector3() },
       uDrift: { value: 4 },
@@ -2247,11 +2268,15 @@ function animateScarecrow(stage, scarecrow, pointer, clock) {
   head.rotation.y += (turn - head.rotation.y) * ease;
   head.rotation.x += (nod - head.rotation.x) * ease;
 
-  const gust = gustAt(clock.time);
+  const time = clock.time;
+  const lift =
+    Math.max(0, Math.sin(time * 0.41 + 0.6 * Math.sin(time * 0.22))) ** 10;
+  const gust = MathUtils.lerp(gustAt(time), -0.92, lift);
   const strength = MathUtils.smoothstep(Math.abs(gust), 0.3, 0.85);
   // The shirt's hem and the straw tips move in the same wind.
   WIND.uGust.value = gust * strength;
-  WIND.uTime.value = clock.time;
+  WIND.uTime.value = time;
+  WIND.uLift.value = lift;
   sleeves.forEach((sleeve, index) => {
     const side = index === 0 ? -1 : 1;
     // The far sleeve, on the gust's lee side, moves less. Each sleeve is
@@ -2394,7 +2419,6 @@ export async function mount(host, context) {
     clock.delta = Math.min(elapsed, 100) / 1000;
     clock.time += clock.delta;
 
-    world.leaves.uniforms.uTime.value = clock.time;
     if (now < copyMovingUntil) {
       world.copyGuard.measure();
     }
