@@ -8,9 +8,8 @@
   /* Room under the hero copy for the snowy ground, while the ambient layer
      runs (see .fm-hero-content in personal-site.css). */
   --fm-scene-hero-lift: -6svh;
-  --winter-snow-underside: light-dark(#dfe9f5, #dcf0fb);
-  --winter-snow-contour: light-dark(#6a80a6, #6fa5c4);
-  --winter-snow-contour-low: light-dark(#4f6590, #6fa5c4);
+  --winter-snow-underside: light-dark(#9db4ce, #a0b8cc);
+  --winter-snow-rim: light-dark(#859ab4, transparent);
 }
 
 [data-scene="winter"] [data-scene-accent] {
@@ -21,6 +20,9 @@
 [data-scene="winter"] [data-winter-snow] {
   position: absolute;
   inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
   pointer-events: none;
   user-select: none;
   opacity: 0;
@@ -31,29 +33,20 @@
   opacity: 1;
 }
 
-/* One cap of snow. accents.js sets its box in pixels and its tilt. */
-[data-scene="winter"] [data-winter-snow] > span {
-  position: absolute;
-  border-radius: 50% 50% 34% 34% / 100% 100% 16% 16%;
-  background: linear-gradient(
-    to bottom,
-    #ffffff 35%,
-    var(--winter-snow-underside)
-  );
-  box-shadow:
-    0 0.012em 0 0.012em var(--winter-snow-contour),
-    inset 0 -0.02em 0.03em
-    color-mix(in srgb, var(--winter-snow-contour) 45%, transparent);
-  rotate: var(--winter-snow-tilt, 0deg);
+/* From the cool contact edge to the fresh snow along the ridge. */
+[data-scene="winter"] [data-winter-snow] path {
+  fill: #dcebf6;
 }
 
-/* On cream, white needs a full cool contour to read as snow. */
-[data-scene="winter"][data-theme="light"] [data-winter-snow] > span {
-  box-shadow:
-    0 0 0 0.014em var(--winter-snow-contour),
-    0 0.02em 0 0.014em var(--winter-snow-contour-low),
-    inset 0 -0.03em 0.03em
-    color-mix(in srgb, var(--winter-snow-contour) 55%, transparent);
+[data-scene="winter"] [data-winter-snow] path:first-child {
+  fill: var(--winter-snow-underside);
+  stroke: var(--winter-snow-rim);
+  stroke-width: 0.012em;
+  stroke-linejoin: round;
+}
+
+[data-scene="winter"] [data-winter-snow] path:last-child {
+  fill: #fcfeff;
 }
 
 @media (prefers-reduced-motion: reduce) {
