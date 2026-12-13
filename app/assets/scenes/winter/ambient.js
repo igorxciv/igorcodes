@@ -33,6 +33,7 @@ import {
   PerspectiveCamera,
   PlaneGeometry,
   PMREMGenerator,
+  RepeatWrapping,
   Scene,
   ShaderMaterial,
   SphereGeometry,
@@ -106,12 +107,10 @@ const THEMES = {
     flakeSize: 1,
     blobShadow: 0.5,
     // Glowing bulbs.
-    bulbColors: ["#ffc857", "#ff5d5d", "#7fe9ff", "#fff1c9"],
-    bulbGlow: 1.9,
-    bulbTwinkle: 0.45,
+    bulbColors: ["#ffbd65", "#ff8645", "#ffda91", "#fff1c9"],
+    bulbGlow: 1,
+    bulbTwinkle: 0.26,
     bulbSize: 0.045,
-    bulbRoughness: 1,
-    bulbClearcoat: 0,
   },
   light: {
     sun: "#ffe9c8",
@@ -137,11 +136,9 @@ const THEMES = {
     blobShadow: 0.3,
     // Glossy ornaments that read by colour, not glow.
     bulbColors: ["#d81e3a", "#f09a00", "#008fa8", "#2f8f3c"],
-    bulbGlow: 0.25,
-    bulbTwinkle: 0.15,
+    bulbGlow: 0,
+    bulbTwinkle: 0,
     bulbSize: 0.07,
-    bulbRoughness: 0.18,
-    bulbClearcoat: 1,
   },
 };
 
@@ -160,7 +157,8 @@ const BULBS_PER_TREE = 20;
 const groundHeight = (x, z) =>
   0.3 * Math.sin(x * 0.33 + 1) * Math.cos(z * 0.4) +
   0.1 * Math.sin(x * 1.1 + z * 0.9) +
-  0.04 * Math.sin(x * 3.1) * Math.sin(z * 2.7);
+  0.04 * Math.sin(x * 3.1) * Math.sin(z * 2.7) +
+  0.065 * Math.max(0, Math.sin(z * 2.2 + Math.sin(x * 1.4))) ** 3;
 
 const nextTask = () =>
   new Promise((resolve) => {
@@ -303,42 +301,113 @@ function createEnvironment(stage) {
 
 // ---------------------------------------------------------------- snow
 
-function createSnowMaterials() {
-  // Rim shading: tint the snow toward a cool shade where it turns away from
-  // the viewer, so a white ball keeps an edge against a cream page.
+// The grain follows the material as the snowman moves. Fade crystals smaller
+// than a pixel into the powder so the distant ground stays quiet.
+const POWDER_GLSL = `
+  varying vec3 vSnow;
+  float grain(vec3 p) {
+    p = fract(p * vec3(0.1031, 0.1030, 0.0973));
+    p += dot(p, p.yzx + 33.33);
+    return fract((p.x + p.y) * p.z);
+  }
+  vec3 powder(vec3 light, vec3 n, vec3 viewDir) {
+    vec3 p = vSnow * 48.0;
+    float detail = 1.0 - smoothstep(0.55, 1.8, length(fwidth(p)));
+    float crystal = grain(floor(p));
+    float shine = smoothstep(0.975, 1.0, crystal) * max(n.y, 0.0);
+    float rim = 1.0 - saturate(dot(viewDir, n));
+    vec3 frost = vec3(0.48, 0.72, 1.0);
+    return light * (1.0 + (crystal - 0.5) * 0.17 * detail)
+      + frost * (shine * detail * 0.48 + rim * rim * 0.048);
+  }`;
+
+function addPowder(shader) {
+  shader.vertexShader = shader.vertexShader
+    .replace("#include <common>", "#include <common>\nvarying vec3 vSnow;")
+    .replace(
+      "#include <begin_vertex>",
+      "#include <begin_vertex>\nvSnow = position;",
+    );
+  shader.fragmentShader = shader.fragmentShader
+    .replace("#include <common>", `#include <common>\n${POWDER_GLSL}`)
+    .replace(
+      "#include <opaque_fragment>",
+      `
+      outgoingLight = powder(outgoingLight, normal, geometryViewDir);
+      #include <opaque_fragment>`,
+    );
+}
+
+function createSnowMaterials(warmth) {
   const rim = { value: 0 };
   const rimColor = { value: new Color() };
-
+  // One contact patch per tree and one for the snowman. In the evening
+  // the outer edges of the tree patches catch the Christmas lights.
+  const patches = Array.from({ length: TREES.length + 1 }, () => new Vector3());
   const snow = new MeshPhysicalMaterial({
     color: "#f4f7fb",
     roughness: 0.85,
     sheen: 1,
     sheenRoughness: 0.45,
   });
+  const ground = snow.clone();
+  ground.transparent = true;
   snow.onBeforeCompile = (shader) => {
+    addPowder(shader);
     shader.uniforms.uRim = rim;
     shader.uniforms.uRimColor = rimColor;
     shader.fragmentShader = shader.fragmentShader
       .replace(
         "#include <common>",
-        "#include <common>\nuniform float uRim;\nuniform vec3 uRimColor;",
+        "#include <common>\nuniform float uRim; uniform vec3 uRimColor;",
       )
       .replace(
         "#include <opaque_fragment>",
-        // biome-ignore lint/security/noSecrets: GLSL source, not a secret.
-        "outgoingLight = mix(outgoingLight, outgoingLight * uRimColor, pow(1.0 - saturate(dot(normalize(vViewPosition), normal)), 2.2) * uRim);\n#include <opaque_fragment>",
+        `
+        outgoingLight *= mix(vec3(1.0), uRimColor,
+          pow(1.0 - saturate(dot(geometryViewDir, normal)), 2.2) * uRim);
+        #include <opaque_fragment>`,
       );
   };
-
-  // The ground recedes and fades to transparent, so the page background
-  // shows through in either theme.
-  const ground = snow.clone();
-  ground.transparent = true;
   ground.onBeforeCompile = (shader) => {
-    shader.fragmentShader = shader.fragmentShader.replace(
-      "#include <dithering_fragment>",
-      "#include <dithering_fragment>\ngl_FragColor.a *= 1.0 - smoothstep(19.0, 30.0, vViewPosition.z);",
-    );
+    addPowder(shader);
+    shader.uniforms.uPatches = { value: patches };
+    shader.uniforms.uWarmth = warmth ?? { value: 0 };
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        "#include <common>",
+        `#include <common>
+        uniform vec3 uPatches[${patches.length}];
+        varying vec2 vPatch;`,
+      )
+      .replace(
+        "#include <begin_vertex>",
+        `#include <begin_vertex>
+        vPatch = vec2(0.0);
+        for (int i = 0; i < ${patches.length}; i++) {
+          vec3 patchData = uPatches[i];
+          vec2 d = (position.xz - patchData.xy) / patchData.z;
+          float r = dot(d, d);
+          vPatch.x = max(vPatch.x, exp(-r * 1.55));
+          if (i < ${TREES.length}) vPatch.y += exp(-r * 0.52);
+        }`,
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        "#include <common>",
+        "#include <common>\nvarying vec2 vPatch; uniform float uWarmth;",
+      )
+      .replace(
+        "#include <opaque_fragment>",
+        `
+        outgoingLight += vec3(0.24, 0.082, 0.015) * vPatch.y * uWarmth;
+        outgoingLight *= 1.0 - vPatch.x * 0.54;
+        #include <opaque_fragment>`,
+      )
+      .replace(
+        "#include <dithering_fragment>",
+        "#include <dithering_fragment>\ngl_FragColor.a *= 1.0 - smoothstep(19.0, 30.0, vViewPosition.z);",
+      );
   };
 
   const applyTheme = (look) => {
@@ -348,7 +417,7 @@ function createSnowMaterials() {
     rimColor.value.set(look.rimColor);
   };
 
-  return { snow, ground, applyTheme };
+  return { snow, ground, patches, applyTheme };
 }
 
 function createGroundGeometry([widthSegments, depthSegments]) {
@@ -452,12 +521,73 @@ function createSnowmanHead(snowMaterial, coal, accent, felt) {
   const band = new Mesh(new CylinderGeometry(0.2, 0.2, 0.07, 24), accent);
   band.position.y = 0.27;
   const hat = new Group();
-  hat.add(brim, crown, band);
+  const cap = createSnowball(0.204, 4, snowMaterial);
+  cap.scale.y = 0.24;
+  cap.position.y = 0.524;
+  const dusting = new Mesh(
+    new TorusGeometry(0.256, 0.052, 8, 30),
+    snowMaterial,
+  );
+  dusting.rotation.x = Math.PI / 2;
+  dusting.scale.z = 0.42;
+  dusting.position.y = 0.237;
+  hat.add(brim, crown, band, cap, dusting);
   hat.rotation.z = -0.12;
   hat.position.x = 0.02;
 
   head.add(nose, hat);
   return head;
+}
+
+// Ribbed wool. Use local coordinates so the ribs turn with the mittens
+// and scarf. Soften the yarn pattern where it gets too small to resolve.
+function createWool() {
+  const wool = new MeshStandardMaterial({ roughness: 1 });
+  wool.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace("#include <common>", "#include <common>\nvarying vec3 vWool;")
+      .replace(
+        "#include <begin_vertex>",
+        "#include <begin_vertex>\nvWool = position;",
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace("#include <common>", "#include <common>\nvarying vec3 vWool;")
+      .replace(
+        "#include <color_fragment>",
+        `#include <color_fragment>
+        float rib = (vWool.x + 0.5 * vWool.z) * 184.0;
+        float yarn = cos(rib + 1.4 * abs(sin(vWool.y * 110.0)));
+        float detail = 1.0 - smoothstep(2.0, 4.5, fwidth(rib));
+        diffuseColor.rgb *= 0.84 + 0.16 * yarn * detail;`,
+      );
+  };
+  return wool;
+}
+
+// The top sits under the knot. The tail follows the belly, then curls out.
+function createScarfTail(accent) {
+  const geometry = new CylinderGeometry(0.085, 0.095, 0.53, 16, 12).translate(
+    0,
+    -0.265,
+    0,
+  );
+  const positions = geometry.attributes.position;
+  for (let i = 0; i < positions.count; i++) {
+    const t = -positions.getY(i) / 0.53;
+    const x = positions.getX(i);
+    positions.setX(i, x + 0.065 * t + 0.028 * Math.sin(t * 5));
+    positions.setZ(
+      i,
+      positions.getZ(i) * 0.27 +
+        0.095 * Math.sin(t * 2.6) +
+        0.045 * t ** 5 +
+        0.008 * Math.cos(x * 76),
+    );
+  }
+  geometry.computeVertexNormals();
+  const tail = new Mesh(geometry, accent);
+  tail.position.set(0.135, 1.7, 0.335);
+  return tail;
 }
 
 function createSnowman(snowMaterial) {
@@ -467,7 +597,7 @@ function createSnowman(snowMaterial) {
   const twig = new MeshStandardMaterial({ roughness: 0.9 });
   const felt = new MeshStandardMaterial({ roughness: 0.75 });
   // Scarf and hat band take the site accent colour.
-  const accent = new MeshStandardMaterial({ roughness: 1 });
+  const accent = createWool();
 
   const lower = createSnowball(0.62, 1, snowMaterial);
   lower.position.y = 0.5;
@@ -489,13 +619,7 @@ function createSnowman(snowMaterial) {
   scarf.rotation.x = Math.PI / 2;
   scarf.scale.set(1, 1, 0.8);
   scarf.position.y = 1.68;
-  const scarfTail = new Mesh(
-    new CylinderGeometry(0.06, 0.075, 0.42, 8),
-    accent,
-  );
-  scarfTail.scale.z = 0.4;
-  scarfTail.position.set(0.2, 1.48, 0.32);
-  scarfTail.rotation.set(0.25, 0, -0.2);
+  const scarfTail = createScarfTail(accent);
 
   const head = createSnowmanHead(snowMaterial, coal, accent, felt);
   const leftArm = createSnowmanArm(-1, twig, accent);
@@ -510,7 +634,7 @@ function createSnowman(snowMaterial) {
     }
   });
 
-  return { group, head, wavingArm, accent, twig, felt };
+  return { group, head, wavingArm, accent, twig, felt, scarfTail };
 }
 
 // ---------------------------------------------------------------- pines
@@ -522,6 +646,8 @@ async function loadPine(assets) {
     textures.loadAsync(assets["leaf.webp"]),
     textures.loadAsync(assets["bark.webp"]),
   ]);
+  // Trunk UVs tile vertically, down to about -10 at the base.
+  bark.wrapT = RepeatWrapping;
   for (const texture of [leaf, bark]) {
     texture.colorSpace = SRGBColorSpace;
     texture.flipY = false;
@@ -532,28 +658,49 @@ async function loadPine(assets) {
 const isFoliage = (mesh) => mesh.material.name.includes("Leaves");
 
 // Snow blended onto upward-facing branches in the shader.
-function addBranchSnow(material, amount) {
+function addBranchSnow(material, amount, warmth) {
+  const lit = Boolean(warmth);
+  material.customProgramCacheKey = () => (lit ? "litBranches" : "branches");
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uSnow = amount;
+    if (lit) {
+      shader.uniforms.uWarmth = warmth;
+    }
     shader.vertexShader = shader.vertexShader
-      .replace("#include <common>", "#include <common>\nvarying float vUp;")
+      .replace(
+        "#include <common>",
+        `#include <common>
+        varying float vUp;
+        ${lit ? "attribute float spill; varying float vSpill;" : ""}`,
+      )
       .replace(
         "#include <beginnormal_vertex>",
-        "#include <beginnormal_vertex>\nvUp = normalize(mat3(modelMatrix) * objectNormal).y;",
+        `#include <beginnormal_vertex>
+          vec3 p = (modelMatrix * vec4(position, 1.0)).xyz;
+          vUp = normalize(mat3(modelMatrix) * objectNormal).y
+            + 0.21 * sin(p.x * 9.0 + p.z * 7.0) * sin(p.y * 17.0);
+          ${lit ? "vSpill = spill;" : ""}`,
       );
     shader.fragmentShader = shader.fragmentShader
       .replace(
         "#include <common>",
-        "#include <common>\nvarying float vUp;\nuniform float uSnow;",
+        `#include <common>
+          varying float vUp; uniform float uSnow;
+          ${lit ? "varying float vSpill; uniform float uWarmth;" : ""}`,
       )
       .replace(
         "#include <color_fragment>",
-        "#include <color_fragment>\ndiffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.93, 0.96, 1.0), smoothstep(0.45, 0.95, vUp) * uSnow);",
+        "#include <color_fragment>\ndiffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.93, 0.96, 1.0), smoothstep(0.27, 0.87, vUp) * uSnow);",
+      )
+      .replace(
+        "#include <opaque_fragment>",
+        `${lit ? "outgoingLight += vec3(0.54, 0.19, 0.034) * vSpill * uWarmth;" : ""}
+        #include <opaque_fragment>`,
       );
   };
 }
 
-function createPines(pine) {
+function createPines(pine, warmth) {
   const snowAmount = { value: 0.8 };
   const materials = {
     foliage: new MeshStandardMaterial({
@@ -570,7 +717,7 @@ function createPines(pine) {
       roughness: 0.9,
     }),
   };
-  addBranchSnow(materials.foliage, snowAmount);
+  addBranchSnow(materials.foliage, snowAmount, warmth);
   addBranchSnow(materials.bark, snowAmount);
 
   pine.model.traverse((object) => {
@@ -606,7 +753,7 @@ function createPines(pine) {
 
 // Points on the outer branch tips of one tree, in the tree group's space:
 // foliage vertices near the silhouette.
-function findBranchTips(tree, random) {
+function findBranchTips(tree, random, index) {
   let foliage = null;
   tree.model.traverse((object) => {
     if (object.isMesh && isFoliage(object)) {
@@ -618,12 +765,17 @@ function findBranchTips(tree, random) {
   }
 
   tree.group.updateWorldMatrix(true, true);
+  const toTree = tree.group.matrixWorld
+    .clone()
+    .invert()
+    .multiply(foliage.matrixWorld);
   const positions = foliage.geometry.attributes.position;
   const box = new Box3().setFromBufferAttribute(positions);
   const centerX = (box.min.x + box.max.x) / 2;
   const centerZ = (box.min.z + box.max.z) / 2;
   const radius = (box.max.x - box.min.x) / 2;
   const tips = [];
+  const spacing = tree.height * 0.085;
 
   for (let tries = 0; tries < 4000 && tips.length < BULBS_PER_TREE; tries++) {
     const point = new Vector3().fromBufferAttribute(
@@ -635,58 +787,114 @@ function findBranchTips(tree, random) {
     const isOuterTip =
       level >= 0.08 && level <= 0.9 && reach >= radius * (1 - level) * 0.72;
     if (isOuterTip) {
-      foliage.localToWorld(point);
-      tips.push(tree.group.worldToLocal(point));
+      point.applyMatrix4(toTree);
+      if (tips.every((tip) => tip.distanceToSquared(point) > spacing ** 2)) {
+        tips.push(point);
+      }
     }
   }
+  // Only the Christmas trees need separate foliage buffers. The first
+  // keeps the original geometry so disposal still follows the scene graph.
+  if (index > 0) {
+    foliage.geometry = foliage.geometry.clone();
+  }
+  const spill = new Float32Array(positions.count);
+  const vertex = new Vector3();
+  for (let i = 0; i < positions.count; i++) {
+    vertex.fromBufferAttribute(positions, i);
+    vertex.applyMatrix4(toTree);
+    let nearest = Infinity;
+    for (const tip of tips) {
+      nearest = Math.min(nearest, vertex.distanceToSquared(tip));
+    }
+    spill[i] = Math.exp(-nearest / (spacing * spacing * 0.55));
+  }
+  foliage.geometry.setAttribute("spill", new BufferAttribute(spill, 1));
   return tips;
 }
 
-// Coloured lights on the outer branch tips. Dark theme: glowing bulbs. Light
-// theme: glossy ornaments. They never flash; the glow breathes on a cycle of
-// nearly three seconds.
-function createChristmas(trees) {
+// One instanced strip of lights per pine. A soft halo surrounds the hot
+// core at night. In daylight just the glossy coloured ornament remains.
+function createChristmas(trees, warmth) {
   const random = createRandom(1225);
-  const bulbGeometry = new IcosahedronGeometry(1, 1);
-  const bulbMaterials = [0, 1, 2, 3].map(() => new MeshPhysicalMaterial());
-  const bulbs = [];
-  let look = THEMES.dark;
-
-  trees.forEach((tree, treeIndex) => {
-    findBranchTips(tree, random).forEach((tip, tipIndex) => {
-      const bulb = new Mesh(
-        bulbGeometry,
-        bulbMaterials[(tipIndex + treeIndex) % bulbMaterials.length],
-      );
-      bulb.position.copy(tip);
-      tree.group.add(bulb);
-      bulbs.push(bulb);
-    });
+  const uniforms = {
+    uTime: { value: 0 },
+    uSize: { value: 0 },
+    uGlow: warmth,
+    uTwinkle: { value: 0 },
+    uColors: { value: Array.from({ length: 4 }, () => new Color()) },
+  };
+  const material = new ShaderMaterial({
+    uniforms,
+    transparent: true,
+    depthWrite: false,
+    vertexShader: `
+      attribute vec4 bulb;
+      uniform float uSize, uGlow, uTime, uTwinkle;
+      uniform vec3 uColors[4];
+      varying vec3 vColor;
+      varying vec2 vBulb;
+      varying float vPulse;
+      void main() {
+        vec4 mv = modelViewMatrix * vec4(bulb.xyz, 1.0);
+        float radius = uSize * length(modelMatrix[0].xyz);
+        vBulb = position.xy * 2.0 * mix(1.15, 5.0, uGlow);
+        mv.xy += vBulb * radius;
+        mv.z += radius;
+        vColor = uColors[int(bulb.w)];
+        float phase = fract(bulb.w) * 6.283;
+        vPulse = 1.0 + uTwinkle * sin(uTime * (1.45 + phase * 0.13) + phase);
+        gl_Position = projectionMatrix * mv;
+      }`,
+    fragmentShader: `
+      uniform float uGlow;
+      varying vec3 vColor;
+      varying vec2 vBulb;
+      varying float vPulse;
+      void main() {
+        float d = length(vBulb);
+        float aa = max(fwidth(d), 0.01);
+        float core = 1.0 - smoothstep(1.0 - aa, 1.0 + aa, d);
+        float halo = exp(-0.18 * d * d) * uGlow * vPulse;
+        float alpha = max(core, 0.48 * halo);
+        if (alpha < 0.01) discard;
+        vec2 glint = vBulb - vec2(-0.34, 0.38);
+        vec3 glass = vColor * (1.0 - 0.58 * min(d, 1.0)) + exp(-dot(glint, glint) * 19.0);
+        vec3 lamp = vColor * vPulse + vec3(0.95, 0.62, 0.21) * exp(-d * d * 2.0);
+        gl_FragColor = vec4(mix(glass, lamp, uGlow), alpha);
+        #include <colorspace_fragment>
+      }`,
   });
 
-  const applyTheme = (nextLook) => {
-    look = nextLook;
-    bulbMaterials.forEach((material, index) => {
-      material.color.set(look.bulbColors[index]);
-      material.emissive.set(look.bulbColors[index]);
-      material.roughness = look.bulbRoughness;
-      material.clearcoat = look.bulbClearcoat;
-      material.needsUpdate = true;
+  trees.forEach((tree, index) => {
+    const tips = findBranchTips(tree, random, index);
+    const bulbs = new Float32Array(tips.length * 4);
+    tips.forEach((tip, i) => {
+      tip.toArray(bulbs, i * 4);
+      bulbs[i * 4 + 3] = ((i + index) % 4) + random() * 0.99;
     });
-    for (const bulb of bulbs) {
-      bulb.scale.setScalar(look.bulbSize);
-    }
-  };
+    const geometry = new InstancedBufferGeometry().copy(new PlaneGeometry());
+    geometry.setAttribute("bulb", new InstancedBufferAttribute(bulbs, 4));
+    geometry.instanceCount = tips.length;
+    const mesh = new Mesh(geometry, material);
+    mesh.frustumCulled = false;
+    mesh.renderOrder = 1;
+    tree.group.add(mesh);
+  });
 
-  const animate = (time) => {
-    bulbMaterials.forEach((material, index) => {
-      material.emissiveIntensity =
-        look.bulbGlow *
-        (1 + Math.sin(time * 2.2 + index * 1.9) * look.bulbTwinkle);
-    });
+  return {
+    applyTheme(look) {
+      uniforms.uColors.value.forEach((color, i) => {
+        color.set(look.bulbColors[i]);
+      });
+      uniforms.uSize.value = look.bulbSize;
+      warmth.value = look.bulbGlow;
+      uniforms.uTwinkle.value = look.bulbTwinkle;
+    },
+    animate(time) {
+      uniforms.uTime.value = time;
+    },
   };
-
-  return { applyTheme, animate };
 }
 
 // ---------------------------------------------------------------- snowfall
@@ -1024,7 +1232,8 @@ function createBlobShadows(count) {
 
 function buildWorld(stage, pine, context) {
   const form = context.lighter ? FORMS.lighter : FORMS.full;
-  const snow = createSnowMaterials();
+  const warmth = context.occasions.includes("christmas") ? { value: 0 } : null;
+  const snow = createSnowMaterials(warmth);
   const environment = createEnvironment(stage);
 
   const ground = new Mesh(
@@ -1034,15 +1243,13 @@ function buildWorld(stage, pine, context) {
   ground.receiveShadow = true;
 
   const snowman = createSnowman(snow.snow);
-  const pines = createPines(pine);
+  const pines = createPines(pine, warmth);
   const snowfall = createSnowfall();
   snowfall.geometry.instanceCount = form.flakes;
   const copyGuard = createCopyGuard(stage, snowfall.uniforms);
   const blobShadows = createBlobShadows(pines.trees.length + 1);
   blobShadows.group.visible = form.shadowMap === 0;
-  const christmas = context.occasions.includes("christmas")
-    ? createChristmas(pines.trees)
-    : null;
+  const christmas = warmth ? createChristmas(pines.trees, warmth) : null;
 
   stage.scene.add(
     ground,
@@ -1116,6 +1323,7 @@ function layOut(stage, world) {
     const x = xAt(fraction, z);
     tree.group.position.set(x, groundHeight(x, z) - 0.06, z);
     tree.group.scale.setScalar(scale);
+    world.snow.patches[index].set(x, z, treeHeight * 0.32 * scale);
     world.blobShadows.place(index, { x, z }, treeHeight * 0.22 * scale);
   });
 
@@ -1123,6 +1331,7 @@ function layOut(stage, world) {
   const x = xAt(SNOWMAN_X, SNOWMAN_Z);
   group.position.set(x, groundHeight(x, SNOWMAN_Z) - 0.05, SNOWMAN_Z);
   group.scale.setScalar(0.92 * scale);
+  world.snow.patches.at(-1).set(x, SNOWMAN_Z, 0.76 * scale);
   world.blobShadows.place(
     world.pines.trees.length,
     { x, z: SNOWMAN_Z },
@@ -1165,6 +1374,11 @@ function animateSnowman(stage, snowman, pointer, clock) {
 
   group.rotation.z = Math.sin(clock.time * 0.9) * 0.012;
 
+  // Catch the same slow gust as the falling flakes.
+  snowman.scarfTail.rotation.z =
+    0.09 *
+    (Math.sin(clock.time * 0.13) * 0.6 +
+      Math.sin(clock.time * 0.31 + 1.7) * 0.3);
   const phase = clock.time % 7;
   const lift = phase < 1.8 ? Math.sin((phase / 1.8) * Math.PI) : 0;
   wavingArm.rotation.z =
@@ -1177,11 +1391,12 @@ function animateSnowman(stage, snowman, pointer, clock) {
 // and hat lands on the turned head.
 const SHADOW_POSE_TOLERANCE = 0.01;
 
-function snowmanPose({ group, head, wavingArm }) {
+function snowmanPose({ group, head, wavingArm, scarfTail }) {
   return [
     head.rotation.x,
     head.rotation.y,
     wavingArm.rotation.z,
+    scarfTail.rotation.z,
     group.rotation.z,
   ];
 }

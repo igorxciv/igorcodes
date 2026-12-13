@@ -273,12 +273,14 @@ const STALK_VERTEX_SHADER = `
     float t = position.y;
     float height = stalkHeight(aStalk.x, aStalk.z);
     vec3 p = stalkPoint(aStalk.xy, height, aStalk.w, t);
-    float blade = (0.022 + 0.02 * height) * mix(0.7, 1.3, fract(aStalk.w * 7.31));
+    // Some blades twist from a broad face to a narrow silver edge.
+    float twist = 0.62 + 0.38 * abs(cos(t * 3.8 + aStalk.w * 49.0));
+    float blade = twist * (0.022 + 0.02 * height) * mix(0.7, 1.3, fract(aStalk.w * 7.31));
     float width = mix(blade, 0.013, aStem) * uWidth;
     // A blade tapers to a point; a stem stays thin all the way up.
     p.x += position.x * width * (1.0 - pow(t, 1.7) * mix(1.0, 0.4, aStem));
     vT = t;
-    vSide = position.x + 0.5;
+    vSide = position.x * sin(t * 3.8 + aStalk.w * 49.0) + 0.5;
     vSeed = aStalk.w;
     vStem = aStem;
     vFar = smoothstep(${NEAR_Z.toFixed(1)}, ${FAR_Z.toFixed(1)}, aStalk.y);
@@ -303,6 +305,8 @@ const STALK_FRAGMENT_SHADER = `
     float rise = smoothstep(0.0, 1.0, vT);
     vec3 tip = mix(uTip, uTint, fract(vSeed * 13.7) * 0.5);
     vec3 col = mix(uRoot, tip, rise * mix(1.0, 0.7, vStem));
+    // A central fold, strongest on the close blades.
+    col *= 1.0 - (1.0 - vFar) * 0.19 * (1.0 - smoothstep(0.0, 0.19, abs(vSide - 0.5)));
     // One edge of each blade catches the light.
     col += uSheen * smoothstep(0.55, 1.0, vSide) * rise * uSheenAmount * (1.0 - vStem);
     // Far grass fades towards the page background, and every root sinks
@@ -310,6 +314,62 @@ const STALK_FRAGMENT_SHADER = `
     col = mix(col, uBackground, vFar * uHaze);
     col = mix(uBackground, col, 0.58 + 0.42 * smoothstep(0.0, 0.25, vT));
     gl_FragColor = vec4(col, 1.0);
+    #include <colorspace_fragment>
+  }`;
+
+// Dew beads and oat panicles share a draw call. Each is attached to a
+// real blade, using the same four segments and the same pointer response.
+const DETAIL_VERTEX_SHADER = `
+  ${MEADOW_GLSL}
+  attribute vec4 aStalk;
+  varying vec2 vUv;
+  varying float vOat;
+  varying float vLight;
+  void main() {
+    float height = stalkHeight(aStalk.x, aStalk.z);
+    float seed = aStalk.w;
+    vOat = step(0.67, fract(seed * 11.3));
+    vec3 base = stalkPoint(aStalk.xy, height, seed, 0.75);
+    vec3 tip = stalkPoint(aStalk.xy, height, seed, 1.0);
+    vec2 axis = normalize(tip.xy - base.xy);
+    vec2 side = vec2(axis.y, -axis.x);
+    vec3 p = mix(base, tip, mix(0.6 + 0.35 * fract(seed * 8.5), 1.0, vOat));
+    vUv = position.xy * 2.0;
+    float radius = mix(0.009, 0.017, fract(seed * 7.7));
+    vec2 bead = vUv * radius;
+    vec2 head = vec2(vUv.x * 0.048, (vUv.y - 1.0) * min(0.115, height * 0.17));
+    vec2 local = mix(bead, head, vOat);
+    p.xy += local.x * side + local.y * axis;
+    p.z += 0.018;
+    vLight = 0.5 + 0.5 * sin(axis.x * 9.0 + seed * 24.0);
+    gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
+  }`;
+
+const DETAIL_FRAGMENT_SHADER = `
+  uniform vec3 uSheen;
+  uniform vec3 uHeart;
+  varying vec2 vUv;
+  varying float vOat;
+  varying float vLight;
+  void main() {
+    vec3 col;
+    float alpha;
+    if (vOat > 0.5) {
+      // Paired, overlapping kernels taper toward the tip.
+      vec2 q = vec2(abs(vUv.x), vUv.y);
+      float row = q.y * 2.5 - q.x * 0.92 + step(0.0, vUv.x) * 0.45;
+      float width = 0.48 - q.y * 0.18;
+      float kernel = length(vec2((q.x - width * 0.65) / width, (fract(row) - 0.5) * 3.0));
+      alpha = (1.0 - smoothstep(0.55, 1.05, kernel)) * (1.0 - smoothstep(0.75, 1.0, abs(q.y)));
+      col = mix(uHeart, uSheen, 0.24 * vLight) * (0.8 + 0.2 * q.y);
+    } else {
+      float d = length(vUv);
+      float glint = 1.0 - smoothstep(0.05, 0.65, length(vUv - vec2(-0.24, 0.32)));
+      col = mix(uSheen, vec3(1.0), glint) * (0.45 + 0.55 * vLight);
+      alpha = (1.0 - smoothstep(0.6, 1.0, d)) * (0.36 + 0.6 * glint);
+    }
+    if (alpha < 0.01) discard;
+    gl_FragColor = vec4(col, alpha);
     #include <colorspace_fragment>
   }`;
 
@@ -409,6 +469,8 @@ const FIREFLY_VERTEX_SHADER = `
     float z = mix(-10.0, 0.4, aSeed.z);
     // Each wanders slowly around its own spot.
     float pace = uTime * mix(0.22, 0.45, aSeed.w);
+    // Briefly hover between arcs.
+    pace += 0.43 * sin(pace * 2.1 + aSeed.y * 20.0);
     float x = u * uSpan * (CAMERA_Z - z)
       + 0.45 * (sin(pace + aSeed.y * 40.0) + 0.6 * sin(pace * 2.3 + aSeed.x * 17.0));
     z += 0.4 * cos(pace * 1.3 + aSeed.w * 11.0);
@@ -434,7 +496,10 @@ const FIREFLY_FRAGMENT_SHADER = `
   void main() {
     float d = dot(vUv, vUv);
     // A small bright body in a wide soft halo.
-    float light = exp(-d * 90.0) + 0.3 * exp(-d * 9.0);
+    vec2 wing = (vec2(abs(vUv.x), vUv.y) - vec2(0.12, 0.085)) * vec2(8.0, 17.0);
+    wing.y -= 0.82 * wing.x;
+    float light = exp(-d * 110.0) + 0.23 * exp(-d * 8.0)
+      + 0.32 * exp(-dot(wing, wing));
     light *= vGlow * smoothstep(1.0, 0.6, d);
     if (light < 0.003) discard;
     gl_FragColor = vec4(uGlow, light);
@@ -609,6 +674,12 @@ function createMeadow(shared) {
   for (let index = 0; index < MAX_FLOWERS; index++) {
     scatterStalk(random, flowers, index);
     flowers[index * 4 + 1] = MathUtils.lerp(-8, NEAR_Z - 0.6, random());
+    // Loose groups of three share a patch of ground.
+    if (index % 3 !== 0) {
+      const patch = (index - (index % 3)) * 4;
+      flowers[index * 4] = flowers[patch] + (random() - 0.5) * 0.12;
+      flowers[index * 4 + 1] = flowers[patch + 1] + (random() - 0.5) * 0.9;
+    }
     flowers[index * 4 + 2] = MathUtils.lerp(0.8, 1, random());
     blooms[index] = index % 4 === 3 ? 1 : 0;
   }
@@ -652,6 +723,40 @@ function createMeadow(shared) {
   heads.frustumCulled = false;
   heads.renderOrder = 1;
 
+  // Sample only tall blades in the foreground, away from the centre.
+  const decorated = [];
+  for (let i = 0; i < blades.length; i += 4) {
+    if (
+      Math.abs(blades[i]) > 0.52 &&
+      blades[i + 1] > -3 &&
+      blades[i + 2] > 0.67
+    ) {
+      decorated.push(...blades.subarray(i, i + 4));
+    }
+    if (decorated.length >= 4 * 180) {
+      break;
+    }
+  }
+  const details = instanced(new PlaneGeometry(1, 1));
+  details.setAttribute(
+    "aStalk",
+    new InstancedBufferAttribute(new Float32Array(decorated), 4),
+  );
+  const detailMaterial = new ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    uniforms: {
+      ...shared,
+      uSheen: stalkMaterial.uniforms.uSheen,
+      uHeart: headMaterial.uniforms.uHeart,
+    },
+    vertexShader: DETAIL_VERTEX_SHADER,
+    fragmentShader: DETAIL_FRAGMENT_SHADER,
+  });
+  const bladeDetails = new Mesh(details, detailMaterial);
+  bladeDetails.frustumCulled = false;
+  bladeDetails.renderOrder = 1;
+
   const applyTheme = (look, accent) => {
     const stalk = stalkMaterial.uniforms;
     stalk.uRoot.value.set(look.grassRoot);
@@ -671,12 +776,15 @@ function createMeadow(shared) {
 
   const applyForm = (form) => {
     grass.geometry.instanceCount = form.blades;
+    // Some of the supporting blades disappear in the lighter form.
+    bladeDetails.visible = form === FORMS.full;
+    details.instanceCount = decorated.length / 4;
     stems.geometry.instanceCount = form.flowers;
     headGeometry.instanceCount = form.flowers;
     stalkMaterial.uniforms.uWidth.value = form.bladeWidth;
   };
 
-  return { meshes: [grass, stems, heads], applyTheme, applyForm };
+  return { meshes: [grass, stems, heads, bladeDetails], applyTheme, applyForm };
 }
 
 // ---------------------------------------------------------------- particles

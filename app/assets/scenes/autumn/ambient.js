@@ -41,6 +41,7 @@ import {
   PMREMGenerator,
   PointLight,
   Quaternion,
+  RepeatWrapping,
   Scene,
   ShaderMaterial,
   SphereGeometry,
@@ -120,7 +121,7 @@ const THEMES = {
     leaves: ["#f2a12e", "#e8671d", "#b8431d", "#d9541f"],
     leafContour: 0,
     blobShadow: 0.55,
-    // A steady warm glow from inside each pumpkin, lighting the ground
+    // A soft warm glow from inside each pumpkin, lighting the ground
     // around it.
     pumpkin: "#d8691c",
     carved: "#ffb347",
@@ -458,6 +459,78 @@ function createGroundGeometry([widthSegments, depthSegments]) {
   return geometry;
 }
 
+// Only the nearest fallen leaves need volume. Two folded halves meet at
+// the central vein, with lobed edges and a curled tip catching the light.
+function createLeafLitter() {
+  const geometry = new BufferGeometry();
+  const vertices = [0, 0, 0];
+  const triangles = [];
+  const outline = [
+    [-0.5, 0.02, 0],
+    [-0.4, 0.1, 0.24],
+    [-0.21, 0.05, 0.18],
+    [-0.12, 0.14, 0.38],
+    [0.02, 0.05, 0.19],
+    [0.34, 0.09, 0.25],
+    [0.25, 0.05, 0.1],
+    [0.53, 0.18, 0],
+  ];
+  for (const side of [-1, 1]) {
+    for (const [i, [x, y, z]] of outline.entries()) {
+      const index = vertices.length / 3;
+      vertices.push(x, y, z * side);
+      if (i > 0) {
+        if (side < 0) {
+          triangles.push(0, index - 1, index);
+        } else {
+          triangles.push(0, index, index - 1);
+        }
+      }
+    }
+  }
+  geometry.setAttribute("position", new Float32BufferAttribute(vertices, 3));
+  geometry.setIndex(triangles);
+  geometry.computeVertexNormals();
+
+  const mesh = new InstancedMesh(
+    geometry,
+    new MeshStandardMaterial({ side: DoubleSide, roughness: 0.36 }),
+    180,
+  );
+  mesh.receiveShadow = true;
+  const place = (xAt, scale) => {
+    const random = createRandom(111);
+    const pose = new Group();
+    for (let i = 0; i < mesh.count; i++) {
+      const z = -2 + random() * 6;
+      const x = xAt((random() - 0.5) * 2, z);
+      const y = groundHeight(x, z);
+      const dx = (groundHeight(x + 0.05, z) - y) * 20;
+      const dz = (groundHeight(x, z + 0.05) - y) * 20;
+      pose.position.set(x, y + 0.009, z);
+      pose.rotation.set(Math.atan(dz), 0, Math.atan(dx));
+      pose.rotateY(random() * Math.PI * 2);
+      pose.scale.setScalar((0.15 + random() * 0.19) * scale);
+      pose.updateMatrix();
+      mesh.setMatrixAt(i, pose.matrix);
+    }
+    mesh.instanceMatrix.needsUpdate = true;
+    mesh.computeBoundingSphere();
+  };
+  const applyTheme = (look) => {
+    const random = createRandom(36);
+    const color = new Color();
+    for (let i = 0; i < mesh.count; i++) {
+      color
+        .set(look.leaves[i % LEAF_TONES])
+        .multiplyScalar(0.3 + random() * 0.56);
+      mesh.setColorAt(i, color);
+    }
+    mesh.instanceColor.needsUpdate = true;
+  };
+  return { mesh, place, applyTheme };
+}
+
 // ---------------------------------------------------------------- pines
 
 async function loadPine(assets) {
@@ -467,6 +540,8 @@ async function loadPine(assets) {
     textures.loadAsync(assets["pine-foliage.webp"]),
     textures.loadAsync(assets["pine-bark.webp"]),
   ]);
+  // Trunk UVs tile vertically, down to about -10 at the base.
+  bark.wrapT = RepeatWrapping;
   for (const texture of [foliage, bark]) {
     texture.colorSpace = SRGBColorSpace;
     texture.flipY = false;
@@ -1551,10 +1626,8 @@ function createPumpkinMaterial() {
   return { skin, uniforms };
 }
 
-// Three carved pumpkins. In the dark theme a steady warm light inside each
-// lights the ground just around it; in the light theme they read by colour
-// and their dark faces, with a faint inner glow and no halo. The glow never
-// flickers.
+// Only at night does the candlelight vary and spill onto the ground.
+// In daylight the faces have a faint steady glow.
 function createHalloween() {
   const geometry = createPumpkinGeometry();
   const { skin, uniforms } = createPumpkinMaterial();
@@ -1587,7 +1660,19 @@ function createHalloween() {
     }
   };
 
-  return { pumpkins, applyTheme };
+  const animate = (time, look) => {
+    if (!look.pumpkinLight) {
+      return;
+    }
+    const flicker =
+      1 + 0.055 * Math.sin(time * 3.1) + 0.025 * Math.sin(time * 7.3);
+    uniforms.uCarvedGlow.value = look.carvedGlow * flicker;
+    pumpkins.forEach(({ light }, i) => {
+      light.intensity =
+        look.pumpkinLight * (flicker + 0.04 * Math.sin(time * 4.2 + i * 2));
+    });
+  };
+  return { pumpkins, applyTheme, animate };
 }
 
 // ---------------------------------------------------------------- falling leaves
@@ -1944,6 +2029,10 @@ function buildWorld(stage, pine, context) {
   );
   ground.receiveShadow = true;
 
+  const litter = context.lighter ? null : createLeafLitter();
+  if (litter) {
+    stage.scene.add(litter.mesh);
+  }
   const pines = createPines(pine);
   const tree = createTree();
   tree.setForm(form);
@@ -1975,6 +2064,7 @@ function buildWorld(stage, pine, context) {
     palette,
     environment,
     ground,
+    litter,
     pines,
     tree,
     scarecrow,
@@ -2011,6 +2101,7 @@ function applyTheme(stage, world, theme) {
 
   world.environment.applyTheme(look);
   world.pines.applyTheme(look);
+  world.litter?.applyTheme(look);
   world.tree.applyTheme(look);
   world.copyGuard.setLook(look);
   world.copyGuard.measure();
@@ -2040,6 +2131,7 @@ function layOut(stage, world) {
     group.position.set(x, groundHeight(x, z) - sink, z);
   };
   let blob = 0;
+  world.litter?.place(xAt, scale);
 
   world.pines.groups.forEach((pine, index) => {
     const [fraction, z, pineHeight] = PINES[index];
@@ -2160,6 +2252,9 @@ function applyLighterForm(stage, world) {
   world.blobShadows.group.visible = true;
   world.leaves.geometry.instanceCount = form.leaves;
   world.tree.setForm(form);
+  if (world.litter) {
+    world.litter.mesh.visible = false;
+  }
   world.ground.geometry.dispose();
   world.ground.geometry = createGroundGeometry(form.groundSegments);
   stage.renderer.setPixelRatio(
@@ -2275,6 +2370,7 @@ export async function mount(host, context) {
       world.copyGuard.measure();
     }
     animateScarecrow(stage, world.scarecrow, tracking.pointer, clock);
+    world.halloween?.animate(clock.time, THEMES[theme] ?? THEMES.dark);
     renderer.render(scene, camera);
 
     framesDrawn += 1;

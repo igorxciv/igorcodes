@@ -216,9 +216,10 @@ const WIND_GLSL = `
     return 4.0 * q * (1.0 - q);
   }`;
 
-// One blossom cluster: a camera-facing quad with two or three five-petal
+// One blossom cluster: a cupped surface with two or three five-petal
 // flowers drawn into it, sometimes a bud or a young bronze leaf.
 const CLUSTER_VERTEX_SHADER = `
+  ${WIND_GLSL}
   attribute vec3 aCentre;
   // size, turn, light (0 shaded side, 1 lit side), seed
   attribute vec4 aCluster;
@@ -232,13 +233,20 @@ const CLUSTER_VERTEX_SHADER = `
     // A barely-there stir, more at the outside of the tree.
     float stir = sin(uTime * 0.8 + c.x * 0.9 + aCluster.w * 6.0)
       + 0.5 * sin(uTime * 1.7 + c.y * 1.3);
-    c.x += stir * aCluster.x * 0.03;
+    float gust = gustNow(uTime - c.x * 0.15);
+    c.x += (stir * 0.03 + gust * 0.06) * aCluster.x;
     vec4 mv = viewMatrix * vec4(c, 1.0);
     float turn = aCluster.y;
     mat2 spin = mat2(cos(turn), -sin(turn), sin(turn), cos(turn));
-    mv.xy += spin * position.xy * aCluster.x;
+    // Foreshorten clusters seen edge-on. The outer petals curve toward
+    // the viewer and tilt back together as the gust crosses the crown.
+    float pitch = (aCluster.w - 0.5) * 1.9 + gust * 0.18;
+    float cup = dot(position.xy, position.xy) * 0.27;
+    vec3 local = vec3(position.x, position.y * cos(pitch) - cup * sin(pitch),
+      position.y * sin(pitch) + cup * cos(pitch));
+    mv.xyz += vec3(spin * local.xy, local.z) * aCluster.x;
     vUv = position.xy * 2.0;
-    vLight = aCluster.z;
+    vLight = clamp(aCluster.z + 0.22 * local.z, 0.0, 1.0);
     vSeed = aCluster.w;
     vFar = clamp(-c.z * 0.5, 0.0, 1.0);
     gl_Position = projectionMatrix * mv;
@@ -261,10 +269,16 @@ const FLOWER_GLSL = `
     float phi = mod(a + SEG * 0.5, SEG) - SEG * 0.5;
     float x = phi / (SEG * 0.5);
     float edge = 0.6 + 0.4 * sqrt(max(0.0, 1.0 - x * x));
+    // A notch at the outer tip and fine veins fanning from the centre.
+    edge -= 0.08 * (1.0 - smoothstep(0.0, 0.13, abs(x)));
     float d = edge - r;
     float aa = fwidth(r) * 1.3 + 0.0001;
     float alpha = smoothstep(0.0, aa, d);
     vec3 col = mix(uPetalBase, uPetalEdge, smoothstep(0.1, 0.75, r));
+    float veins = pow(max(0.0, cos(x * 14.0)), 5.0);
+    float visible = 1.0 - smoothstep(0.06, 0.18, fwidth(r));
+    col *= 1.0 - 0.13 * veins * visible * (1.0 - smoothstep(0.25, 0.92, r));
+    col += uPetalEdge * 0.18 * (1.0 - smoothstep(0.0, 0.22, d));
     // A thin gap between neighbouring petals.
     float gap = smoothstep(0.78, 1.0, abs(x)) * smoothstep(0.2, 0.45, r);
     col = mix(col, uContour, gap * 0.55 * uContourAmount);
@@ -1121,9 +1135,12 @@ function growTree(view, plan, keepOut) {
   };
 }
 
-function createClusterMesh(material, clusters) {
+function createClusterMesh(material, clusters, form) {
   const count = clusters.length / CLUSTER_STRIDE;
-  const geometry = new InstancedBufferGeometry().copy(new PlaneGeometry(1, 1));
+  const segments = form === FORMS.full ? 3 : 1;
+  const geometry = new InstancedBufferGeometry().copy(
+    new PlaneGeometry(1, 1, segments, segments),
+  );
   const centres = new Float32Array(count * 3);
   const data = new Float32Array(count * 4);
   for (let index = 0; index < count; index++) {
@@ -1301,6 +1318,14 @@ function createBird() {
   tail.rotation.x = -0.45;
   body.add(tail);
 
+  // Rounded shoulders taper to overlapping flight feathers at the tail.
+  const feather = new SphereGeometry(1, 10, 8);
+  const vertices = feather.attributes.position;
+  for (let i = 0; i < vertices.count; i++) {
+    const z = vertices.getZ(i);
+    vertices.setY(i, vertices.getY(i) * (0.75 + 0.25 * z) + z * 0.32);
+  }
+  feather.computeVertexNormals();
   const wings = [-1, 1].map((sideSign) => {
     const pivot = new Group();
     pivot.position.set(sideSign * 0.2, 0.42, 0.04);
@@ -1311,6 +1336,17 @@ function createBird() {
     );
     blade.rotation.x = 0.35;
     pivot.add(blade);
+    for (let i = 0; i < 3; i++) {
+      const primary = new Mesh(feather, wing);
+      primary.scale.set(0.028, 0.055, 0.22 - 0.022 * i);
+      primary.position.set(
+        sideSign * (0.068 - i * 0.01),
+        -0.05 - i * 0.05,
+        -0.24,
+      );
+      primary.rotation.x = 0.22 - i * 0.16;
+      pivot.add(primary);
+    }
     body.add(pivot);
     return { pivot, sideSign };
   });
@@ -1325,23 +1361,31 @@ function createBird() {
   );
   bill.position.set(0, 0.02, 0.24);
   head.add(bill);
-  for (const sideSign of [-1, 1]) {
-    head.add(
-      ellipsoid(dark, [0.035, 0.035, 0.035], [sideSign * 0.11, 0.08, 0.12]),
+  const eyes = [-1, 1].map((sideSign) => {
+    const eye = new Group();
+    eye.position.set(sideSign * 0.11, 0.08, 0.12);
+    eye.add(
+      ellipsoid(dark, [0.035, 0.035, 0.035], [0, 0, 0]),
+      ellipsoid(shine, [0.011, 0.011, 0.011], [sideSign * 0.015, 0.015, 0.025]),
     );
-    head.add(
-      ellipsoid(shine, [0.011, 0.011, 0.011], [sideSign * 0.125, 0.095, 0.145]),
-    );
-  }
+    head.add(eye);
+    return eye;
+  });
   body.add(head);
 
   for (const sideSign of [-1, 1]) {
     const leg = new Mesh(new CylinderGeometry(0.016, 0.016, 0.14, 6), legs);
     leg.position.set(sideSign * 0.07, 0.07, 0.03);
-    group.add(leg);
+    const foot = ellipsoid(
+      legs,
+      [0.034, 0.018, 0.078],
+      [sideSign * 0.07, 0.01, 0.053],
+    );
+    foot.rotation.x = 0.4;
+    group.add(leg, foot);
   }
 
-  return { group, body, head, tail, wings, accent, wing, belly };
+  return { group, body, head, tail, wings, eyes, accent, wing, belly };
 }
 
 // Every few seconds the bird either hops a little way along the bough or
@@ -1448,6 +1492,11 @@ function poseBird(world, aim, { flap, clock }) {
   bird.head.rotation.x += (aim.pitch - bird.head.rotation.x) * ease;
   bird.head.rotation.z = Math.sin(now * 0.7) * 0.06;
 
+  // A brief blink with a little variation between intervals.
+  const blink = Math.abs(((now + 0.6 * Math.sin(now * 0.48)) % 4.7) - 2.35);
+  for (const eye of bird.eyes) {
+    eye.scale.y = 0.08 + 0.92 * MathUtils.smoothstep(blink, 0, 0.095);
+  }
   bird.body.scale.y = 1 + Math.sin(now * 2.4) * 0.015;
   const sinceFlick = now - state.tailFlick;
   const flick = Math.max(0, 1 - sinceFlick * 4);
@@ -1908,7 +1957,11 @@ function layOut(stage, world) {
   world.tree = tree;
   world.plan = plan;
   const bark = new Mesh(tree.barkGeometry, world.barkMaterial);
-  const clusters = createClusterMesh(world.clusterMaterial, tree.clusters);
+  const clusters = createClusterMesh(
+    world.clusterMaterial,
+    tree.clusters,
+    world.form,
+  );
 
   const meadow = growMeadow(view, plan, keepOut, tree);
   world.bladeMaterial.uniforms.uShadowAt.value.copy(meadow.shadowAt);
