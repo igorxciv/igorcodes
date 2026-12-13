@@ -659,7 +659,7 @@ function createStalks(material, stalks, stemFlag) {
   return mesh;
 }
 
-function createMeadow(shared) {
+function createMeadow(shared, growth, ripeness) {
   const random = createRandom(11);
 
   const blades = new Float32Array(MAX_BLADES * 4);
@@ -761,7 +761,10 @@ function createMeadow(shared) {
     const stalk = stalkMaterial.uniforms;
     stalk.uRoot.value.set(look.grassRoot);
     stalk.uTip.value.set(look.grassTip);
-    stalk.uTint.value.set(look.grassTint);
+    // The first seed heads turn straw gold before the rest of the meadow.
+    stalk.uTint.value
+      .set(look.grassTint)
+      .lerp(new Color(look.heart), ripeness * 0.72);
     stalk.uSheen.value.set(look.grassSheen);
     stalk.uSheenAmount.value = look.sheen;
 
@@ -779,8 +782,9 @@ function createMeadow(shared) {
     // Some of the supporting blades disappear in the lighter form.
     bladeDetails.visible = form === FORMS.full;
     details.instanceCount = decorated.length / 4;
-    stems.geometry.instanceCount = form.flowers;
-    headGeometry.instanceCount = form.flowers;
+    const openFlowers = Math.round(form.flowers * (0.32 + 0.68 * growth));
+    stems.geometry.instanceCount = openFlowers;
+    headGeometry.instanceCount = openFlowers;
     stalkMaterial.uniforms.uWidth.value = form.bladeWidth;
   };
 
@@ -835,7 +839,9 @@ function createSeeds(shared) {
 
 // ---------------------------------------------------------------- scene
 
-function buildWorld(stage) {
+function buildWorld(stage, progress) {
+  const growth = MathUtils.smoothstep(progress, 0, 0.68);
+  const ripeness = MathUtils.smoothstep(progress, 0.55, 1);
   // One set of uniform objects, shared by every material.
   const shared = {
     uTime: { value: 0 },
@@ -850,12 +856,12 @@ function buildWorld(stage) {
     uHaze: { value: 0.6 },
   };
 
-  const meadow = createMeadow(shared);
+  const meadow = createMeadow(shared, growth, ripeness);
   const fireflies = createFireflies(shared);
   const seeds = createSeeds(shared);
   stage.scene.add(...meadow.meshes, fireflies, seeds);
 
-  return { shared, meadow, fireflies, seeds, accent: new Color() };
+  return { shared, meadow, fireflies, seeds, growth, accent: new Color() };
 }
 
 function applyTheme(stage, world, theme) {
@@ -1021,8 +1027,11 @@ function layOut(stage, world) {
   const { shared } = world;
   shared.uSpan.value = HALF_FOV_TAN * camera.aspect;
   shared.uAspect.value = camera.aspect;
-  shared.uLow.value = shape.low;
-  shared.uTall.value = shape.tall;
+  // Scale down from the height that already clears the text. Every stem,
+  // seed and firefly uses this same envelope.
+  const heightScale = 0.72 + 0.28 * world.growth;
+  shared.uLow.value = shape.low * heightScale;
+  shared.uTall.value = shape.tall * heightScale;
   shared.uEdge.value = shape.edge;
   shared.uClearing.value = CLEARING_PX / (width / 2);
 }
@@ -1089,7 +1098,7 @@ export async function mount(host, context) {
 
   let world = null;
   try {
-    world = buildWorld(stage);
+    world = buildWorld(stage, context.progress);
     await nextTask();
     applyForm(world, form);
     host.append(canvas);

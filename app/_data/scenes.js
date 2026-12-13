@@ -1,6 +1,7 @@
 const {
   currentOccasions,
   currentSeason,
+  seasonProgress,
 } = require("../_tools/season-clock.js");
 const { scenesForPage } = require("../_tools/scene-page.js");
 const getAssets = require("./assets.js");
@@ -66,6 +67,6 @@ module.exports = async () => {
           Object.values(page.client).some((entry) => entry.ambient),
       };
     },
-    clockSource: `${currentSeason}\n${currentOccasions}`,
+    clockSource: `${currentSeason}\n${currentOccasions}\n${seasonProgress}`,
   };
 };

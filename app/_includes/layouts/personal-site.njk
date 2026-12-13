@@ -198,7 +198,7 @@
           const month = now.getMonth() + 1;
           const day = now.getDate();
 
-          // ?season= and ?occasion= preview one page view; nothing is stored.
+          // Season, progress and occasion previews last for one page view.
           let season = currentSeason(table.starts, month, day);
           const previewSeason = params.get("season");
           if (previewSeason !== null && Object.hasOwn(table.starts, previewSeason)) {
@@ -219,7 +219,8 @@
           }
 
           // Read by personal-site.js, which owns everything after first paint.
-          window.__fmScene = { season, occasions, ...scenes[season] };
+          const progress = seasonProgress(table.starts, season, now, params.get("progress"));
+          window.__fmScene = { season, progress, occasions, ...scenes[season] };
 
           if (window.matchMedia("(forced-colors: active)").matches) {
             return;

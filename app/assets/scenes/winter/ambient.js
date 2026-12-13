@@ -99,7 +99,6 @@ const THEMES = {
     felt: "#5a6684",
     rim: 0,
     rimColor: "#ffffff",
-    treeSnow: 0.8,
     flake: "#ffffff",
     flakeShade: "#ffffff",
     flakeShadeAmount: 0,
@@ -127,7 +126,6 @@ const THEMES = {
     felt: "#1b1e24",
     rim: 0.6,
     rimColor: "#7d97c2",
-    treeSnow: 0.8,
     flake: "#ffffff",
     flakeShade: "#6a80a6",
     flakeShadeAmount: 1,
@@ -154,11 +152,12 @@ const SNOWMAN_Z = -2;
 const BULBS_PER_TREE = 20;
 
 // Ground height: broad swells plus small lumps.
-const groundHeight = (x, z) =>
+const groundHeight = (x, z, cover) =>
   0.3 * Math.sin(x * 0.33 + 1) * Math.cos(z * 0.4) +
   0.1 * Math.sin(x * 1.1 + z * 0.9) +
   0.04 * Math.sin(x * 3.1) * Math.sin(z * 2.7) +
-  0.065 * Math.max(0, Math.sin(z * 2.2 + Math.sin(x * 1.4))) ** 3;
+  (0.02 + 0.09 * cover) *
+    Math.max(0, Math.sin(z * 2.2 + Math.sin(x * 1.4))) ** 3;
 
 const nextTask = () =>
   new Promise((resolve) => {
@@ -420,7 +419,7 @@ function createSnowMaterials(warmth) {
   return { snow, ground, patches, applyTheme };
 }
 
-function createGroundGeometry([widthSegments, depthSegments]) {
+function createGroundGeometry([widthSegments, depthSegments], heightAt) {
   const geometry = new PlaneGeometry(70, 36, widthSegments, depthSegments)
     .rotateX(-Math.PI / 2)
     .translate(0, 0, -6);
@@ -428,7 +427,7 @@ function createGroundGeometry([widthSegments, depthSegments]) {
   for (let index = 0; index < positions.count; index++) {
     positions.setY(
       index,
-      groundHeight(positions.getX(index), positions.getZ(index)),
+      heightAt(positions.getX(index), positions.getZ(index)),
     );
   }
   geometry.computeVertexNormals();
@@ -498,7 +497,7 @@ function createSnowmanArm(side, twig, accent) {
 }
 
 // The head is its own group so it can turn without the body.
-function createSnowmanHead(snowMaterial, coal, accent, felt) {
+function createSnowmanHead({ snowMaterial, coal, accent, felt }, cover) {
   const head = new Group();
   head.position.y = 1.93;
   head.add(createSnowball(0.3, 3, snowMaterial));
@@ -522,14 +521,14 @@ function createSnowmanHead(snowMaterial, coal, accent, felt) {
   band.position.y = 0.27;
   const hat = new Group();
   const cap = createSnowball(0.204, 4, snowMaterial);
-  cap.scale.y = 0.24;
+  cap.scale.y = 0.08 + 0.24 * cover;
   cap.position.y = 0.524;
   const dusting = new Mesh(
     new TorusGeometry(0.256, 0.052, 8, 30),
     snowMaterial,
   );
   dusting.rotation.x = Math.PI / 2;
-  dusting.scale.z = 0.42;
+  dusting.scale.z = 0.18 + 0.4 * cover;
   dusting.position.y = 0.237;
   hat.add(brim, crown, band, cap, dusting);
   hat.rotation.z = -0.12;
@@ -590,7 +589,7 @@ function createScarfTail(accent) {
   return tail;
 }
 
-function createSnowman(snowMaterial) {
+function createSnowman(snowMaterial, cover) {
   const group = new Group();
   const coal = new MeshStandardMaterial({ color: "#15171a", roughness: 0.6 });
   // Arm and hat colours are set per theme.
@@ -621,7 +620,7 @@ function createSnowman(snowMaterial) {
   scarf.position.y = 1.68;
   const scarfTail = createScarfTail(accent);
 
-  const head = createSnowmanHead(snowMaterial, coal, accent, felt);
+  const head = createSnowmanHead({ snowMaterial, coal, accent, felt }, cover);
   const leftArm = createSnowmanArm(-1, twig, accent);
   const wavingArm = createSnowmanArm(1, twig, accent);
   group.add(scarf, scarfTail, head, leftArm, wavingArm);
@@ -700,8 +699,8 @@ function addBranchSnow(material, amount, warmth) {
   };
 }
 
-function createPines(pine, warmth) {
-  const snowAmount = { value: 0.8 };
+function createPines(pine, warmth, cover) {
+  const snowAmount = { value: 0.28 + 0.72 * cover };
   const materials = {
     foliage: new MeshStandardMaterial({
       name: "Leaves",
@@ -746,7 +745,7 @@ function createPines(pine, warmth) {
     return { group, model, height };
   });
 
-  return { trees, snowAmount };
+  return { trees };
 }
 
 // ---------------------------------------------------------------- Christmas
@@ -1185,7 +1184,7 @@ function createCopyGuard(stage, uniforms) {
 
 // The lighter form has no shadow map: a soft dark blob sits under each
 // object instead.
-function createBlobShadows(count) {
+function createBlobShadows(count, heightAt) {
   const strength = { value: 0.5 };
   const geometry = new PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
   const material = new ShaderMaterial({
@@ -1221,7 +1220,7 @@ function createBlobShadows(count) {
     const blob = blobs[index];
     const shadowX = x + radius * 0.45;
     const shadowZ = z - radius * 0.2;
-    blob.position.set(shadowX, groundHeight(shadowX, shadowZ) + 0.06, shadowZ);
+    blob.position.set(shadowX, heightAt(shadowX, shadowZ) + 0.06, shadowZ);
     blob.scale.set(radius * 3.4, 1, radius * 1.7);
   };
 
@@ -1233,21 +1232,26 @@ function createBlobShadows(count) {
 function buildWorld(stage, pine, context) {
   const form = context.lighter ? FORMS.lighter : FORMS.full;
   const warmth = context.occasions.includes("christmas") ? { value: 0 } : null;
+  // The first storms cover the branches quickly. Later snow builds up
+  // more slowly. Ground, objects and contact shadows share one surface.
+  const cover = 1 - (1 - context.progress) ** 2;
+  const heightAt = (x, z) => groundHeight(x, z, cover);
   const snow = createSnowMaterials(warmth);
   const environment = createEnvironment(stage);
 
   const ground = new Mesh(
-    createGroundGeometry(form.groundSegments),
+    createGroundGeometry(form.groundSegments, heightAt),
     snow.ground,
   );
   ground.receiveShadow = true;
 
-  const snowman = createSnowman(snow.snow);
-  const pines = createPines(pine, warmth);
+  const snowman = createSnowman(snow.snow, cover);
+  const pines = createPines(pine, warmth, cover);
   const snowfall = createSnowfall();
-  snowfall.geometry.instanceCount = form.flakes;
+  const flakeShare = 0.55 + 0.45 * cover;
+  snowfall.geometry.instanceCount = Math.round(form.flakes * flakeShare);
   const copyGuard = createCopyGuard(stage, snowfall.uniforms);
-  const blobShadows = createBlobShadows(pines.trees.length + 1);
+  const blobShadows = createBlobShadows(pines.trees.length + 1, heightAt);
   blobShadows.group.visible = form.shadowMap === 0;
   const christmas = warmth ? createChristmas(pines.trees, warmth) : null;
 
@@ -1260,6 +1264,8 @@ function buildWorld(stage, pine, context) {
   );
 
   return {
+    heightAt,
+    flakeShare,
     snow,
     environment,
     ground,
@@ -1291,7 +1297,6 @@ function applyTheme(stage, world, theme) {
 
   world.snow.applyTheme(look);
   world.environment.applyTheme(look);
-  world.pines.snowAmount.value = look.treeSnow;
   world.snowfall.applyTheme(look);
   world.copyGuard.setLook(look);
   world.copyGuard.measure();
@@ -1321,7 +1326,7 @@ function layOut(stage, world) {
   world.pines.trees.forEach((tree, index) => {
     const [fraction, z, treeHeight] = TREES[index];
     const x = xAt(fraction, z);
-    tree.group.position.set(x, groundHeight(x, z) - 0.06, z);
+    tree.group.position.set(x, world.heightAt(x, z) - 0.06, z);
     tree.group.scale.setScalar(scale);
     world.snow.patches[index].set(x, z, treeHeight * 0.32 * scale);
     world.blobShadows.place(index, { x, z }, treeHeight * 0.22 * scale);
@@ -1329,7 +1334,7 @@ function layOut(stage, world) {
 
   const { group } = world.snowman;
   const x = xAt(SNOWMAN_X, SNOWMAN_Z);
-  group.position.set(x, groundHeight(x, SNOWMAN_Z) - 0.05, SNOWMAN_Z);
+  group.position.set(x, world.heightAt(x, SNOWMAN_Z) - 0.05, SNOWMAN_Z);
   group.scale.setScalar(0.92 * scale);
   world.snow.patches.at(-1).set(x, SNOWMAN_Z, 0.76 * scale);
   world.blobShadows.place(
@@ -1414,9 +1419,14 @@ function applyLighterForm(stage, world) {
   const form = FORMS.lighter;
   stage.sun.castShadow = false;
   world.blobShadows.group.visible = true;
-  world.snowfall.geometry.instanceCount = form.flakes;
+  world.snowfall.geometry.instanceCount = Math.round(
+    form.flakes * world.flakeShare,
+  );
   world.ground.geometry.dispose();
-  world.ground.geometry = createGroundGeometry(form.groundSegments);
+  world.ground.geometry = createGroundGeometry(
+    form.groundSegments,
+    world.heightAt,
+  );
   stage.renderer.setPixelRatio(
     Math.min(window.devicePixelRatio, form.pixelRatio),
   );

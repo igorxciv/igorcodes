@@ -155,6 +155,21 @@ const THEMES = {
   },
 };
 
+// The four tones turn at slightly different times. Keep the same palette
+// on the crown, airborne leaves, ground and text contrast calculation.
+function foliageLook(theme, progress) {
+  const look = THEMES[theme] ?? THEMES.dark;
+  const green = ["#94a63d", "#668532", "#436733", "#79903c"];
+  const russet = ["#cd5720", "#b73519", "#812322", "#9d381c"];
+  const leaves = look.leaves.map((peak, i) => {
+    const date = progress + (i - 1.5) * 0.07;
+    return new Color(green[i])
+      .lerp(new Color(peak), MathUtils.smoothstep(date, 0.05, 0.47))
+      .lerp(new Color(russet[i]), MathUtils.smoothstep(date, 0.58, 0.95));
+  });
+  return { ...look, leaves };
+}
+
 // Pines: [x as a fraction of the half-width at that depth, z, height, turn]
 const PINES = [
   [-0.84, -4.2, 4.2, 0],
@@ -383,6 +398,7 @@ const LITTER_GLSL = `
   #define LEAF_TONES ${LEAF_TONES}
   uniform vec3 uTones[LEAF_TONES];
   uniform vec3 uSoil;
+  uniform float uLitter;
   varying vec2 vGround;
   vec4 litterHash(vec2 cell) {
     return fract(sin(vec4(
@@ -410,24 +426,27 @@ const LITTER_GLSL = `
       float halfWidth = 0.2 * (1.0 - along * along);
       float edge = halfWidth - abs(d.y);
       float blur = fwidth(edge) + 0.004;
-      // About a third of the cells are bare, so soil shows between leaves.
-      float present = step(0.32, fract(h.w * 7.31));
+      float present = step(1.0 - uLitter, fract(h.w * 7.31));
       float inside = smoothstep(-blur, blur, edge) * step(abs(along), 1.0) * present;
       // Fallen leaves are duller and darker than those still falling.
       vec3 tone = mix(uSoil, uTones[int(h.w * float(LEAF_TONES) * 0.999)], mix(0.45, 0.85, h.y));
       color = mix(color, tone * mix(0.6, 0.95, h.x), inside);
     }
     float detail = smoothstep(0.25, 0.6, fwidth(p.x * 3.2) + fwidth(p.y * 3.2));
-    return mix(color, mix(uSoil, average, 0.4), detail);
+    return mix(color, mix(uSoil, average, uLitter * 0.6), detail);
   }`;
 
-function createGroundMaterial(palette) {
+function createGroundMaterial(palette, cover) {
   const material = new MeshStandardMaterial({
     roughness: 0.95,
     transparent: true,
   });
   extendShader(material, {
-    uniforms: { uTones: palette.tones, uSoil: palette.soil },
+    uniforms: {
+      uTones: palette.tones,
+      uSoil: palette.soil,
+      uLitter: { value: 0.12 + 0.7 * cover },
+    },
     vertex: {
       common: "varying vec2 vGround;",
       begin_vertex: "vGround = position.xz;",
@@ -461,7 +480,7 @@ function createGroundGeometry([widthSegments, depthSegments]) {
 
 // Only the nearest fallen leaves need volume. Two folded halves meet at
 // the central vein, with lobed edges and a curled tip catching the light.
-function createLeafLitter() {
+function createLeafLitter(cover) {
   const geometry = new BufferGeometry();
   const vertices = [0, 0, 0];
   const triangles = [];
@@ -495,7 +514,7 @@ function createLeafLitter() {
   const mesh = new InstancedMesh(
     geometry,
     new MeshStandardMaterial({ side: DoubleSide, roughness: 0.36 }),
-    180,
+    Math.round(24 + 156 * cover),
   );
   mesh.receiveShadow = true;
   const place = (xAt, scale) => {
@@ -852,7 +871,7 @@ function growLimb(tree, from, heading, [length, radius, depth, tone]) {
   }
 }
 
-function createTree() {
+function createTree(shed) {
   const random = createRandom(608);
   const spread = (amount) => (random() - 0.5) * amount;
   const positions = [];
@@ -970,7 +989,7 @@ function createTree() {
   leaves.receiveShadow = false;
 
   const setForm = (form) => {
-    leaves.count = form.crownLeaves;
+    leaves.count = Math.round(form.crownLeaves * (1 - 0.83 * shed));
     leafSize.value = form.leafSize;
   };
 
@@ -2020,25 +2039,31 @@ function createBlobShadows(count) {
 
 function buildWorld(stage, pine, context) {
   const form = context.lighter ? FORMS.lighter : FORMS.full;
+  const { progress } = context;
+  const cover = MathUtils.smoothstep(progress, 0.06, 0.95);
+  const shed = MathUtils.smoothstep(progress, 0.55, 1);
+  const fallingShare =
+    (0.18 + 0.82 * MathUtils.smoothstep(progress, 0, 0.64)) *
+    (1 - 0.65 * MathUtils.smoothstep(progress, 0.84, 1));
   const palette = createPalette();
   const environment = createEnvironment(stage);
 
   const ground = new Mesh(
     createGroundGeometry(form.groundSegments),
-    createGroundMaterial(palette),
+    createGroundMaterial(palette, cover),
   );
   ground.receiveShadow = true;
 
-  const litter = context.lighter ? null : createLeafLitter();
+  const litter = context.lighter ? null : createLeafLitter(cover);
   if (litter) {
     stage.scene.add(litter.mesh);
   }
   const pines = createPines(pine);
-  const tree = createTree();
+  const tree = createTree(shed);
   tree.setForm(form);
   const scarecrow = createScarecrow();
   const leaves = createFallingLeaves(palette);
-  leaves.geometry.instanceCount = form.leaves;
+  leaves.geometry.instanceCount = Math.round(form.leaves * fallingShare);
   const copyGuard = createCopyGuard(stage, leaves.uniforms);
   const halloween = context.occasions.includes("halloween")
     ? createHalloween()
@@ -2061,6 +2086,8 @@ function buildWorld(stage, pine, context) {
   );
 
   return {
+    progress,
+    fallingShare,
     palette,
     environment,
     ground,
@@ -2076,7 +2103,7 @@ function buildWorld(stage, pine, context) {
 }
 
 function applyTheme(stage, world, theme) {
-  const look = THEMES[theme] ?? THEMES.dark;
+  const look = foliageLook(theme, world.progress);
   const { sun, hemisphere, renderer, scene, host } = stage;
 
   sun.color.set(look.sun);
@@ -2250,7 +2277,9 @@ function applyLighterForm(stage, world) {
   // Release the shadow map now rather than at destroy.
   stage.sun.shadow.dispose();
   world.blobShadows.group.visible = true;
-  world.leaves.geometry.instanceCount = form.leaves;
+  world.leaves.geometry.instanceCount = Math.round(
+    form.leaves * world.fallingShare,
+  );
   world.tree.setForm(form);
   if (world.litter) {
     world.litter.mesh.visible = false;

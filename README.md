@@ -58,6 +58,16 @@ Production build:
 pnpm build
 ```
 
+## Preview seasonal changes
+
+The home page uses the visitor's local calendar date on each page load.
+Add `?progress=0` for the first day of the current season, `?progress=0.5`
+for the midpoint or `?progress=1` for the last day. Any fraction from 0 to 1
+works. Previewing another season with `?season=<name>` defaults to its midpoint.
+Combine the parameters with `&` to preview a specific stage or occasion.
+Progress changes only the ambient layer. It leaves the occasion dates and
+saved preferences alone.
+
 ## Environment variables
 
 All are optional; sensible defaults apply.

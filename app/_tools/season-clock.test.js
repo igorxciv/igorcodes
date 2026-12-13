@@ -5,6 +5,7 @@ const vm = require("node:vm");
 const {
   currentOccasions,
   currentSeason,
+  seasonProgress,
   validateSeasons,
 } = require("./season-clock.js");
 const table = require("../_data/seasons.js");
@@ -35,6 +36,41 @@ test("the season does not depend on the order the table lists them in", () => {
   assert.equal(currentSeason(shuffled, 1, 10), "winter");
   assert.equal(currentSeason(shuffled, 7, 4), "summer");
   assert.equal(currentSeason(shuffled, 10, 1), "autumn");
+});
+
+test("every season advances by one calendar day from 0 to 1, including leap day", () => {
+  const date = new Date(2023, 10, 15);
+  for (let i = 0; i < 8; i++) {
+    const name = season(date.getMonth() + 1, date.getDate());
+    const values = [];
+    do {
+      values.push(seasonProgress(table.starts, name, date));
+      date.setDate(date.getDate() + 1);
+    } while (season(date.getMonth() + 1, date.getDate()) === name);
+    values.forEach((value, day) => {
+      assert.equal(value, day / (values.length - 1));
+    });
+  }
+});
+
+test("progress is stable all day and handles a one-day season", () => {
+  const starts = { b: [4, 2], a: [4, 1], c: [4, 4] };
+  assert.equal(seasonProgress(starts, "a", new Date(2026, 3, 1)), 0);
+  assert.equal(seasonProgress(starts, "b", new Date(2026, 3, 2, 23, 59)), 0);
+  assert.equal(seasonProgress(starts, "b", new Date(2026, 3, 3)), 1);
+});
+
+test("progress previews override the date only for valid fractions", () => {
+  const date = new Date(2026, 5, 1);
+  const preview = (value) =>
+    seasonProgress(table.starts, "winter", date, value);
+  assert.equal(preview("0"), 0);
+  assert.equal(preview("0.25"), 0.25);
+  assert.equal(preview("1"), 1);
+  for (const value of [null, "", " ", "0.3x", "-1", "1.2", "NaN"]) {
+    assert.equal(preview(value), 0.5);
+    assert.equal(seasonProgress(table.starts, "summer", date, value), 0);
+  }
 });
 
 test("Christmas runs 1 December through 7 January inclusive", () => {
@@ -110,9 +146,13 @@ test("the picker functions are self-contained, so their source can be inlined", 
   // The layout inlines the functions' source text into the pre-paint script.
   // Running that text in an empty context proves it needs nothing else.
   const rebuilt = vm.runInNewContext(
-    `${currentSeason}\n${currentOccasions}\n({ currentSeason, currentOccasions })`,
+    `${currentSeason}\n${currentOccasions}\n${seasonProgress}\n({ currentSeason, currentOccasions, seasonProgress })`,
   );
   assert.equal(rebuilt.currentSeason(table.starts, 12, 25), "winter");
+  assert.equal(
+    rebuilt.seasonProgress(table.starts, "winter", new Date(2024, 1, 29)),
+    1,
+  );
   assert.equal(
     rebuilt.currentOccasions(table.occasions, "winter", 12, 25).join(),
     "christmas",

@@ -377,6 +377,7 @@
     const getContext = () => ({
       theme: root.dataset.theme === "light" ? "light" : "dark",
       occasions: scene.occasions,
+      progress: scene.progress,
       lighter: isLighter,
       assets: scene.assets,
     });

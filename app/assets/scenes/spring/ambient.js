@@ -314,34 +314,42 @@ const CLUSTER_FRAGMENT_SHADER = `
   uniform vec3 uBackground;
   uniform float uHaze;
   uniform float uAlphaCut;
+  uniform float uOpen;
+  uniform float uLeafOut;
   varying vec2 vUv;
   varying float vLight;
   varying float vSeed;
   varying float vFar;
+  vec4 leaf(vec2 q) {
+    float d = 0.22 * (1.0 - q.x * q.x / 0.36) - abs(q.y);
+    float aa = fwidth(d) * 1.3 + 0.0001;
+    float alpha = smoothstep(0.0, aa, d) * step(abs(q.x), 0.6);
+    vec3 color = mix(uLeaf * 0.7, uLeaf, smoothstep(-0.1, 0.1, q.y));
+    return vec4(color, alpha);
+  }
+
+  // Each flower has its own opening and shedding dates. Its seed and
+  // position stay fixed as buds open and the tree comes into leaf.
+  vec4 sprig(vec2 q, float seed) {
+    if (fract(seed * 3.73) < uLeafOut) {
+      return leaf(q * 0.64);
+    }
+    float opening = smoothstep(seed * 0.78, seed * 0.78 + 0.22, uOpen);
+    if (opening == 0.0) return bud(q * 0.8);
+    return blossom(q / mix(0.45, 1.0, opening), seed * 6.28);
+  }
+
   void main() {
     vec4 acc = vec4(0.0);
     float pick = fract(vSeed * 7.31);
-    // A young leaf behind the flowers on some clusters.
-    if (pick < 0.16) {
+    if (pick < 0.16 + 0.78 * uLeafOut) {
       vec2 q = vUv - vec2(0.42, -0.42);
       float c = cos(0.8), s = sin(0.8);
-      q = mat2(c, -s, s, c) * q;
-      float d = 0.22 * (1.0 - q.x * q.x / 0.36) - abs(q.y);
-      float aa = fwidth(d) * 1.3 + 0.0001;
-      float alpha = smoothstep(0.0, aa, d) * step(abs(q.x), 0.6);
-      vec3 leaf = mix(uLeaf * 0.7, uLeaf, smoothstep(-0.1, 0.1, q.y));
-      acc = over(acc, vec4(leaf, alpha));
+      acc = over(acc, leaf(mat2(c, -s, s, c) * q));
     }
-    vec4 f = blossom((vUv - vec2(-0.4, 0.2)) / 0.52, vSeed * 6.0);
-    acc = over(acc, vec4(f.rgb, f.a));
-    if (pick > 0.8) {
-      f = bud((vUv - vec2(0.45, 0.42)) / 0.32);
-    } else {
-      f = blossom((vUv - vec2(0.38, 0.3)) / 0.46, vSeed * 11.0);
-    }
-    acc = over(acc, vec4(f.rgb, f.a));
-    f = blossom((vUv - vec2(0.0, -0.36)) / 0.5, vSeed * 17.0);
-    acc = over(acc, vec4(f.rgb, f.a));
+    acc = over(acc, sprig((vUv - vec2(-0.4, 0.2)) / 0.52, vSeed));
+    acc = over(acc, sprig((vUv - vec2(0.38, 0.3)) / 0.46, pick));
+    acc = over(acc, sprig((vUv - vec2(0.0, -0.36)) / 0.5, fract(vSeed * 17.0)));
     if (acc.a < uAlphaCut) discard;
     vec3 col = acc.rgb / max(acc.a, 0.0001);
     col = mix(col * uShade, col, vLight);
@@ -1741,7 +1749,9 @@ function addRimLight(material) {
   return rim;
 }
 
-function buildWorld(stage) {
+function buildWorld(stage, progress) {
+  const open = MathUtils.smoothstep(progress, 0, 0.45);
+  const leafOut = MathUtils.smoothstep(progress, 0.54, 1);
   const lightDir = new Vector3(-0.45 * SIDE, 0.8, 0.4).normalize();
   const shared = {
     uTime: { value: 0 },
@@ -1766,6 +1776,8 @@ function buildWorld(stage) {
       uShade: { value: new Color() },
       uLeaf: { value: new Color() },
       uAlphaCut: { value: 0.02 },
+      uOpen: { value: 0.12 + 0.88 * open },
+      uLeafOut: { value: 0.88 * leafOut },
     },
     vertexShader: CLUSTER_VERTEX_SHADER,
     fragmentShader: CLUSTER_FRAGMENT_SHADER,
@@ -1819,6 +1831,7 @@ function buildWorld(stage) {
 
   return {
     shared,
+    petalShare: (0.08 + 0.92 * open) * (1 - 0.85 * leafOut),
     lightDir,
     clusterMaterial,
     barkMaterial,
@@ -1909,7 +1922,9 @@ function applyTheme(stage, world, theme) {
 }
 
 function applyForm(world, form) {
-  world.petals.geometry.instanceCount = form.petals;
+  world.petals.geometry.instanceCount = Math.round(
+    form.petals * world.petalShare,
+  );
   world.clusterMaterial.uniforms.uAlphaCut.value = form.alphaCut;
   world.form = form;
   if (world.meadow) {
@@ -2077,7 +2092,7 @@ export async function mount(host, context) {
 
   let world = null;
   try {
-    world = buildWorld(stage);
+    world = buildWorld(stage, context.progress);
     world.form = form;
     await nextTask();
     host.append(canvas);
