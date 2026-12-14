@@ -1,76 +1,39 @@
-// Autumn scene, content accents: fallen leaves resting on letter tops.
-//
-// The hero name gets three or four leaves and each section heading one or
-// two, each at a slight tilt. Which letters carry a leaf is seeded by the
-// heading's text, so the placement is the same on every visit.
-//
-// The heading text is never split or changed: each heading gets one
-// aria-hidden overlay holding the leaves, positioned from measurements taken
-// in the browser. A leaf never overlaps a glyph. Styles live in accents.css.
-
+// A single fallen leaf on a capital. The text remains intact and selectable.
 const SVG = "http://www.w3.org/2000/svg";
 const QUOTES = /^["']|["']$/g;
-
-// How many leaves a heading gets, by template hook: [fewest, most].
-const COUNTS = { name: [3, 4], heading: [1, 2] };
-
-// No leaf on tall narrow stems: there is nothing for it to rest on.
-const TALL_STEMS = /[bdfhkltijI1]/;
-const CAN_HOLD_LEAF = /[\p{L}\p{N}&]/u;
-
-// Leaf geometry, as fractions of the heading's font size. A leaf is broad
-// and lies close on its letter, so it reads as a fallen leaf rather than as
-// an accent mark over the letter.
-const MIN_INK_WIDTH = 0.3;
-const LEAF_WIDTH = 0.42;
-const LEAF_WIDTH_VARIATION = 0.08;
-// Height to width of a leaf seen lying almost flat.
-const LEAF_ASPECT = 0.34;
-// Clear space between a leaf and any glyph.
-const LEAF_GAP = 0.015;
-const MAX_TILT_DEG = 7;
-// A leaf keeps this many pixels clear of the edges of its section and of the
-// viewport: the section box clips anything that overflows it.
 const BOX_MARGIN = 2;
-const TONES = 4;
-
-// Leaf outlines in a 100 x 40 box, lying on their lower edge, each with its
-// veins. Drawn by hand: a beech-like lens, a lobed oak leaf and a curled
-// teardrop.
-const SHAPES = [
-  {
-    outline: "M4 31C18 15 56 8 96 20C66 34 28 39 4 31Z",
-    veins: "M6 31Q48 23 92 20",
-  },
-  {
-    outline:
-      "M3 29Q10 21 18 23Q22 14 32 17Q38 9 48 13Q56 7 64 12Q74 9 78 16Q90 15 96 22Q86 28 78 29Q72 36 62 33Q54 38 46 35Q36 38 30 34Q18 37 14 32Q8 34 3 29Z",
-    veins: "M5 29Q50 23 92 22",
-  },
-  {
-    outline:
-      "M3 33Q14 30 22 24C34 8 72 4 95 15C82 24 70 36 40 37C26 38 14 35 3 33Z",
-    veins: "M5 33Q20 30 30 27Q60 18 92 15",
-  },
-];
-
 const attached = new Map();
 let measureContext = null;
 
-// Small seeded generator (Park-Miller), so a heading keeps the same leaves
-// every time it is redrawn and on every visit.
-function createRandom(text) {
-  let state = 1;
-  for (const char of text) {
-    state = (state * 31 + char.codePointAt(0)) % 2_147_483_647;
-  }
-  state = state || 1;
+// Each silhouette is drawn in a 100 × 80 box. The lower lobes fold over
+// the shoulder of the letter, with a single stem curling away from it.
+const MAPLE = {
+  outline:
+    "M73 40Q72 32 79 21L70 23L72 15Q63 20 58 29Q55 31 54 27L52 11L48 16L39 2L37 11L29 8L36 27Q37 31 33 29L20 25L22 31L9 32L14 37Q9 43 1 47Q10 47 18 51L16 55L29 53L28 58L43 50Q47 49 44 54L36 68L43 66L46 78L54 66L58 69L60 53Q61 49 64 52L75 59L74 53L83 52Q75 47 73 40Z",
+  fold: "M1 47Q36 38 73 40Q75 47 83 52L74 53L75 59L64 52Q61 49 60 53L58 69L54 66L46 78L43 66L36 68L44 54Q47 49 43 50L28 58L29 53L16 55L18 51Q10 47 1 47Z",
+  glint:
+    "M39 2Q43 24 69 40L55 34L36 27L29 8L37 11ZM46 78Q56 52 71 40L60 53L58 69L54 66ZM1 47L14 37L9 32L22 31L41 41Q18 41 1 47Z",
+  veins:
+    "M72 40Q49 28 40 6M55 29L35 14M48 22L48 16M69 37L73 24M66 40Q53 47 46 73M55 55L41 64M36 41L20 33M44 40L25 50M71 41L76 50",
+  stem: "M6 46Q32 39 70 39C80 37 88 31 96 21Q100 20 98 24Q87 38 71 41Q39 40 6 46Z",
+};
 
-  return () => {
-    state = (state * 16_807) % 2_147_483_647;
-    return state / 2_147_483_647;
-  };
-}
+const BIRCH = {
+  outline:
+    "M24 48Q25 37 36 29L36 32Q45 22 57 22L55 25Q66 20 73 21Q86 21 99 7Q95 21 88 29L91 29Q86 36 77 40L80 41Q74 49 61 51L63 53Q48 61 32 55Z",
+  fold: "M24 48Q78 41 99 7Q95 21 88 29L91 29Q86 36 77 40L80 41Q74 49 61 51L63 53Q48 61 32 55Z",
+  glint:
+    "M24 48Q25 37 36 29L36 32Q45 22 57 22Q47 25 45 44ZM65 36Q88 26 99 7Q87 29 77 40Z",
+  veins:
+    "M38 46Q39 36 50 27M52 41Q55 30 65 24M65 36L74 24M39 46Q48 52 58 52M54 41Q64 45 75 42",
+  stem: "M1 41Q2 38 5 39Q17 48 30 46Q75 40 97 10Q79 39 31 49Q15 50 1 41Z",
+};
+
+// Width in em, and the point in the viewBox that sits on the letter.
+const LEAVES = {
+  name: { shape: MAPLE, widthEm: 0.59, x: 59, y: 54 },
+  heading: { shape: BIRCH, widthEm: 0.52, x: 45, y: 56 },
+};
 
 function fontOf(heading) {
   const style = getComputedStyle(heading);
@@ -104,6 +67,9 @@ function isWebFontLoaded(font, text) {
 function measureGlyphs(heading) {
   const font = fontOf(heading);
   measureContext ??= document.createElement("canvas").getContext("2d");
+  if (!measureContext) {
+    return { glyphs: [], size: font.size };
+  }
   measureContext.font = font.rendered;
   const fontBox = measureContext.measureText("Hg");
   const ascent = fontBox.fontBoundingBoxAscent;
@@ -139,32 +105,6 @@ function measureGlyphs(heading) {
   return { glyphs, size: font.size };
 }
 
-// Letters wide enough at the top to hold a leaf, as indexes into glyphs.
-function candidatesIn(glyphs, size) {
-  const candidates = [];
-  glyphs.forEach((glyph, index) => {
-    const isWide = glyph.right - glyph.left >= size * MIN_INK_WIDTH;
-    if (
-      isWide &&
-      CAN_HOLD_LEAF.test(glyph.char) &&
-      !TALL_STEMS.test(glyph.char)
-    ) {
-      candidates.push(index);
-    }
-  });
-  return candidates;
-}
-
-// Seeded shuffle: the order in which letters are offered a leaf.
-function shuffled(items, random) {
-  const order = [...items];
-  for (let index = order.length - 1; index > 0; index--) {
-    const swap = Math.floor(random() * (index + 1));
-    [order[index], order[swap]] = [order[swap], order[index]];
-  }
-  return order;
-}
-
 const overlaps = (first, second) =>
   first.left < second.right &&
   second.left < first.right &&
@@ -185,125 +125,72 @@ function roomFor(heading) {
   };
 }
 
-// The leaf for one letter, or null when it would touch a glyph or another
-// leaf, or leave the room. The box it is checked with (its reach) covers the
-// leaf at its tilt plus the clear space, so the drawn leaf stays clear.
-function leafOn(glyph, rolls, { glyphs, size, room, leaves }) {
-  const [widthRoll, offsetRoll, tiltRoll, shapeRoll, toneRoll] = rolls;
-  const inkWidth = glyph.right - glyph.left;
-  const width = Math.min(
-    size * (LEAF_WIDTH + widthRoll * LEAF_WIDTH_VARIATION),
-    inkWidth * 1.05,
-  );
-  const height = width * LEAF_ASPECT;
-  const tilt = (tiltRoll * 2 - 1) * MAX_TILT_DEG;
-  const gap = size * LEAF_GAP;
-  // Extra extent from the tilt, around the leaf's centre. The leaf is lifted
-  // by it, so its lowest tilted corner stays the gap above the letter.
-  const turn = Math.abs((tilt * Math.PI) / 180);
-  const growX = (width * (Math.cos(turn) - 1) + height * Math.sin(turn)) / 2;
-  const growY = (height * (Math.cos(turn) - 1) + width * Math.sin(turn)) / 2;
-  const left = glyph.left + (inkWidth - width) * (0.25 + offsetRoll * 0.5);
-  const top = glyph.top - gap - growY - height - 0.5;
-  const reach = {
-    left: left - growX - gap,
-    right: left + width + growX + gap,
-    top: top - growY - gap,
-    bottom: top + height + growY + gap,
-  };
+// One broad capital per heading keeps the leaf clear of lowercase accents
+// and dots. A round shoulder needs a deeper overlap than a flat top.
+const ROUND = /[CGOS]/;
+const FLAT = /[EFHNPTW]/;
 
-  const isInRoom =
-    reach.left >= room.left &&
-    reach.right <= room.right &&
-    reach.top >= room.top;
-  const isClear = [...glyphs, ...leaves.map((leaf) => leaf.reach)].every(
-    (other) => !overlaps(reach, other),
-  );
-  if (!(isInRoom && isClear)) {
-    return null;
-  }
-
-  return {
-    reach,
-    left,
-    top,
-    width,
-    height,
-    tilt,
-    shape: Math.floor(shapeRoll * SHAPES.length),
-    tone: Math.floor(toneRoll * TONES),
-  };
-}
-
-// Picks this heading's leaves: a seeded count, offered to letters in a
-// seeded order, preferably never two on neighbouring letters. If that leaves
-// the heading short of its fewest, neighbours are offered too.
-function chooseLeaves(heading, hook) {
+function positionLeaf(heading, leaf) {
   const { glyphs, size } = measureGlyphs(heading);
-  const random = createRandom(heading.textContent);
-  const [fewest, most] = COUNTS[hook];
-  const count = fewest + Math.floor(random() * (most - fewest + 1));
-  // Each letter's random values are drawn once, so a leaf does not depend on
-  // whether another found room, nor on which pass placed it.
-  const offers = shuffled(candidatesIn(glyphs, size), random).map((index) => ({
-    index,
-    rolls: [random(), random(), random(), random(), random()],
-  }));
-  const placed = { glyphs, size, room: roomFor(heading), leaves: [] };
-  const taken = [];
-
-  const offer = (isSpaced) => {
-    for (const { index, rolls } of offers) {
-      const isNeighbour = taken.some((other) => Math.abs(other - index) < 2);
-      const isSkipped =
-        placed.leaves.length === count ||
-        taken.includes(index) ||
-        (isSpaced && isNeighbour);
-      const leaf = isSkipped ? null : leafOn(glyphs[index], rolls, placed);
-      if (leaf) {
-        placed.leaves.push(leaf);
-        taken.push(index);
-      }
+  const room = roomFor(heading);
+  const width = size * leaf.widthEm;
+  const height = width * 0.8;
+  for (const glyph of glyphs.reverse()) {
+    const round = ROUND.test(glyph.char);
+    if (!(round || FLAT.test(glyph.char))) {
+      continue;
     }
-  };
-  offer(true);
-  if (placed.leaves.length < fewest) {
-    offer(false);
+    const inset = round ? (glyph.right - glyph.left) * 0.28 : size * 0.075;
+    const left = glyph.left + inset - (width * leaf.x) / 100;
+    const top =
+      glyph.top + size * (round ? 0.05 : 0.026) - (width * leaf.y) / 100;
+    const box = { left, top, right: left + width, bottom: top + height };
+    if (left < room.left || box.right > room.right || top < room.top) {
+      continue;
+    }
+    if (glyphs.some((other) => other !== glyph && overlaps(box, other))) {
+      continue;
+    }
+    return { left, top, width, height };
   }
-  return placed.leaves;
+  return null;
 }
 
-function createPart(tag, part, d) {
-  const element = document.createElementNS(SVG, tag);
-  element.dataset.part = part;
-  element.setAttribute("d", d);
-  return element;
-}
-
-function renderLeaf(leaf, origin) {
-  const shape = SHAPES[leaf.shape];
+// Each heading owns its gradient so removing one never breaks the others.
+let gradientId = 0;
+function createLeaf(shape) {
   const svg = document.createElementNS(SVG, "svg");
-  svg.setAttribute("viewBox", "0 0 100 40");
-  svg.setAttribute("preserveAspectRatio", "none");
+  svg.setAttribute("viewBox", "0 0 100 80");
   svg.setAttribute("focusable", "false");
-  svg.dataset.tone = String(leaf.tone);
-  svg.style.left = `${(leaf.left - origin.left).toFixed(2)}px`;
-  svg.style.top = `${(leaf.top - origin.top).toFixed(2)}px`;
-  svg.style.width = `${leaf.width.toFixed(2)}px`;
-  svg.style.height = `${leaf.height.toFixed(2)}px`;
-  svg.style.rotate = `${leaf.tilt.toFixed(1)}deg`;
-  svg.append(
-    createPart("path", "leaf", shape.outline),
-    createPart("path", "veins", shape.veins),
-  );
+  svg.setAttribute("aria-hidden", "true");
+  svg.dataset.autumnLeaf = "";
+
+  const gradient = document.createElementNS(SVG, "linearGradient");
+  gradient.id = `autumn-leaf-${++gradientId}`;
+  gradient.setAttribute("x1", "35%");
+  gradient.setAttribute("x2", "55%");
+  gradient.setAttribute("y2", "100%");
+  for (const offset of [0, 0.5, 1]) {
+    const stop = document.createElementNS(SVG, "stop");
+    stop.setAttribute("offset", String(offset));
+    gradient.append(stop);
+  }
+  svg.append(gradient);
+  for (const [part, d] of Object.entries(shape)) {
+    const path = document.createElementNS(SVG, "path");
+    path.dataset.part = part;
+    path.setAttribute("d", d);
+    if (part === "outline") {
+      path.setAttribute("fill", `url(#${gradient.id})`);
+    }
+    svg.append(path);
+  }
   return svg;
 }
 
-function attach(heading, hook) {
+function attach(heading, design) {
   const originalText = heading.textContent;
-  const overlay = document.createElement("span");
-  overlay.setAttribute("aria-hidden", "true");
-  overlay.dataset.autumnLeaves = "";
+  const overlay = createLeaf(design.shape);
 
   let isDetached = false;
 
@@ -314,10 +201,16 @@ function attach(heading, hook) {
     if (isGone || !isWebFontLoaded(fontOf(heading), originalText)) {
       return;
     }
+    const leaf = positionLeaf(heading, design);
+    if (!leaf) {
+      overlay.remove();
+      return;
+    }
     const origin = heading.getBoundingClientRect();
-    overlay.replaceChildren(
-      ...chooseLeaves(heading, hook).map((leaf) => renderLeaf(leaf, origin)),
-    );
+    overlay.style.left = `${leaf.left - origin.left}px`;
+    overlay.style.top = `${leaf.top - origin.top}px`;
+    overlay.style.width = `${leaf.width}px`;
+    overlay.style.height = `${leaf.height}px`;
     if (!overlay.isConnected) {
       heading.append(overlay);
       // Next frame, so the opacity transition has a start state to run from.
@@ -364,8 +257,8 @@ function attach(heading, hook) {
 export function apply() {
   for (const heading of document.querySelectorAll("[data-scene-accent]")) {
     const hook = heading.dataset.sceneAccent;
-    if (COUNTS[hook] && !attached.has(heading)) {
-      attached.set(heading, attach(heading, hook));
+    if (Object.hasOwn(LEAVES, hook) && !attached.has(heading)) {
+      attached.set(heading, attach(heading, LEAVES[hook]));
     }
   }
 }
