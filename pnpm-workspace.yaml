@@ -2,3 +2,7 @@
 # lefthook's postinstall, which sets up its git-hook binary.
 allowBuilds:
   lefthook: true
+
+# @vercel/cli-config 0.3.1 pins Zod below the fix for GHSA-mrhx-c7xc-m3w5.
+overrides:
+  "@vercel/cli-config@0.3.1>zod": ^4.6.6
