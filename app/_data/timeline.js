@@ -9,7 +9,7 @@ module.exports = [
     year: "2021",
     title: "Lead Software Engineer",
     description:
-      "Delivered frontend and full-stack solutions for Fortune 500 clients, with emphasis on architecture decisions and long-term product stability.",
+      "Led distributed teams building web platforms for Fortune 500 clients in finance and e-commerce. I guided frontend architecture and worked on performance and accessibility.",
   },
   {
     year: "2017",

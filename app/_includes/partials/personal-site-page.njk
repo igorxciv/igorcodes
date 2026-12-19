@@ -22,41 +22,39 @@
   </section>
 
   <section id="projects" class="fm-section" aria-labelledby="projects-title">
-    <div class="fm-container">
+    <div class="fm-container fm-projects">
       <header class="fm-section-head fm-reveal">
         <h2 id="projects-title" data-scene-accent="heading">Selected Work</h2>
-        <p>Projects spanning product engineering, frontend architecture, and systems thinking. Previews are illustrative sketches, not production code.</p>
       </header>
 
-      <div class="fm-grid fm-grid-two">
-        {% for project in projects %}
-        <article class="fm-card fm-project-card fm-reveal">
+      {% macro projectDetails(project) %}
+        <p>{{ project.description }}</p>
+        {% if project.url %}
+          <a href="{{ project.url }}" target="_blank" rel="noopener noreferrer" class="fm-project-link">
+            {{ project.linkText }} {% lucide "squareArrowOutUpRight" %}
+            <span class="fm-visually-hidden"> (opens in a new tab)</span>
+          </a>
+        {% else %}
+          <a href="mailto:{{ site.email }}?subject={{ ('About ' + project.title) | urlencode }}" class="fm-project-link">
+            {% lucide "mail" %} {{ project.linkText }}
+          </a>
+        {% endif %}
+      {% endmacro %}
+
+      {% for project in projects.work %}
+        <article class="fm-project fm-reveal">
           <h3>{{ project.title }}</h3>
-          {% if project.preview %}
-            {% include "partials/project-preview.njk" %}
-          {% endif %}
-          <p>{{ project.description }}</p>
-          <ul class="fm-tags" aria-label="Stack">
-            {% for tag in project.tags.slice(0, 4) %}
-            <li>{{ tag }}</li>
-            {% endfor %}
-          </ul>
-          <div class="fm-project-card-foot">
-            {% if project.ask %}
-              <a href="mailto:{{ site.email }}?subject={{ ('About ' + project.name) | urlencode }}" class="fm-project-link">
-                <span class="fm-project-link-icon" aria-hidden="true">{% lucide "mail" %}</span>
-                <span class="fm-project-link-text">Ask about it</span>
-                <span class="fm-visually-hidden"> by email: {{ project.name }}</span>
-              </a>
-            {% else %}
-              <a href="{{ project.url }}" target="_blank" rel="noopener noreferrer" class="fm-project-link">
-                <span class="fm-project-link-text">{{ project.linkText }}</span>
-                <span class="fm-project-link-icon" aria-hidden="true">{% lucide "squareArrowOutUpRight" %}</span>
-                <span class="fm-visually-hidden"> for {{ project.name }} (opens in a new tab)</span>
-              </a>
-            {% endif %}
-          </div>
+          {{ projectDetails(project) }}
         </article>
+      {% endfor %}
+
+      <h3 class="fm-products-title fm-reveal">My own products</h3>
+      <div class="fm-products">
+        {% for product in projects.products %}
+          <article class="fm-project fm-reveal">
+            <h4>{{ product.title }}</h4>
+            {{ projectDetails(product) }}
+          </article>
         {% endfor %}
       </div>
     </div>

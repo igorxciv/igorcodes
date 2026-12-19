@@ -293,14 +293,8 @@
       ></script>
     {% endif %}
   </head>
-  <body class="fm-body">
+  <body class="fm-body{% if isHomepage %} fm-home{% endif %}">
     <a class="fm-skip-link" href="#content">Skip to content</a>
-    <main id="content" tabindex="-1">{{ content | safe }}</main>
-    <footer class="fm-footer">
-      <div class="fm-container fm-footer-inner">
-        <p>© {{ build.year }} {{ site.name }}. All rights reserved.</p>
-      </div>
-    </footer>
     {% if sceneMachinery %}
       {# Season control. Hidden until personal-site.js finds a scene for the
          current season; it then shows that scene's icon. #}
@@ -351,6 +345,12 @@
         </span>
       </span>
     </button>
+    <main id="content" tabindex="-1">{{ content | safe }}</main>
+    <footer class="fm-footer">
+      <div class="fm-container fm-footer-inner">
+        <p>© {{ build.year }} {{ site.name }}. All rights reserved.</p>
+      </div>
+    </footer>
     {% if includeDefaultJs %}
       <script src="{{ assets.js | url }}" defer></script>
     {% endif %}
