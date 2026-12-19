@@ -317,6 +317,24 @@ a {
   }
 }
 
+/* Keep the switches above the hero copy when the page has no side gutters. */
+@media (width < calc(1040px + 12rem)) {
+  .fm-home .fm-theme-toggle {
+    position: absolute;
+    inset: 1rem 1rem auto auto;
+    inline-size: 2.75rem;
+    block-size: 2.75rem;
+  }
+
+  .fm-home .fm-season-toggle {
+    right: 4.5rem;
+  }
+
+  .fm-hero {
+    padding-block: 6rem;
+  }
+}
+
 @media (min-width: 821px) {
   .fm-hero-links {
     gap: 1.1rem;
